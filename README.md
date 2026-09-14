@@ -7,13 +7,15 @@ Railway-ready TypeScript backend that converts a social workout video URL into a
 1. The iOS app sends `POST /imports` with a social URL and stable device ID.
 2. Fastify creates a Postgres import record and enqueues a BullMQ job in Redis.
 3. The worker asks Social Download All In One for metadata and a temporary media URL.
-4. Caption text is parsed first. If it contains a usable routine, processing stops here.
+4. Caption text is parsed first. If it contains a usable routine, processing stops here and frames/Gemini are skipped.
 5. Otherwise the video is streamed to a unique operating-system temp directory with byte and duration limits.
 6. FFmpeg extracts audio when an audio stream exists. Groq Whisper transcribes it only when a key is configured.
-7. If caption plus transcript still cannot form a routine, FFmpeg detects visual scene changes and extracts at most 20 compressed frames.
-8. Gemini receives only those frames plus text context and returns structured workout JSON.
-9. The app polls `GET /imports/:id`, lets the user edit the draft, then calls `POST /imports/:id/accept`.
-10. The worker deletes video, audio, and frames after both success and failure. Raw media is never stored in Postgres.
+7. If the local parser cannot form a draft from caption plus transcript, Gemini receives the title, caption, and transcript as text-only context.
+8. If text-only Gemini can form a routine, processing stops there and frames are skipped.
+9. If text-only Gemini says the text has no workout content, FFmpeg detects visual scene changes and extracts at most 20 compressed frames.
+10. Gemini receives those frames plus text context and returns structured workout JSON.
+11. The app polls `GET /imports/:id`, lets the user edit the draft, then calls `POST /imports/:id/accept`.
+12. The worker deletes video, audio, and frames after both success and failure. Raw media is never stored in Postgres.
 
 ## Stack
 
@@ -23,7 +25,7 @@ Railway-ready TypeScript backend that converts a social workout video URL into a
 - FFmpeg, FFprobe, and Sharp
 - Social Download All In One RapidAPI
 - Groq Whisper Large V3 Turbo
-- Gemini 2.5 Flash selected-frame analysis
+- Gemini 3.6 Flash selected-frame analysis
 - Sentry when `SENTRY_DSN` is configured
 
 ## Local setup
@@ -106,12 +108,15 @@ Optional controls are documented in `.env.example`. No bucket, volume, or object
 - 90-second maximum video duration
 - 20 selected Gemini frames maximum
 - three BullMQ attempts with exponential backoff
+- three RapidAPI attempts when the provider returns a transient `Not found data` response
+- downloader media selection prefers 720p, then 480p, then 360p
 - API rate limit of 120 requests per minute per client
 - transactional routine acceptance and usage counting
 - temp cleanup in a `finally` block
 - no full-video Gemini upload
+- frame extraction is skipped whenever caption/transcript parsing or text-only Gemini produces a good routine draft
 
 ## Verification boundary
 
-Prisma generation/validation, TypeScript compilation, the production build, five focused local tests, and a compiled-server HTTP health smoke test pass. Live Postgres/Redis job processing and real RapidAPI, Groq, Gemini, Docker, and Railway deployment require your service credentials and infrastructure, so they are intentionally not claimed as tested yet.
+Prisma generation/validation, TypeScript compilation, the production build, focused local tests, and a compiled-server HTTP health smoke test have passed in prior local verification. Live Postgres/Redis job processing and real RapidAPI, Groq, Gemini, Docker, and Railway deployment require your service credentials and infrastructure, so they are intentionally not claimed as tested yet.
 "# Fitsaver-backend" 

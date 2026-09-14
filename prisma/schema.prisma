@@ -1,0 +1,146 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ImportStatus {
+  QUEUED
+  PROCESSING
+  NEEDS_REVIEW
+  COMPLETED
+  FAILED
+  REJECTED
+}
+
+enum ImportStage {
+  CREATED
+  DOWNLOADING
+  DOWNLOADED
+  CAPTION_CHECK
+  AUDIO_EXTRACT
+  TRANSCRIBING
+  TEXT_ANALYSIS
+  SCENE_DETECT
+  FRAME_ANALYSIS
+  DRAFT_READY
+  CLEANUP
+  DONE
+  ERROR
+}
+
+model User {
+  id           String        @id @default(uuid())
+  deviceId     String?       @unique
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  importJobs   ImportJob[]
+  routines     Routine[]
+  workoutLogs  WorkoutLog[]
+  usageLimits  UsageLimit[]
+}
+
+model ImportJob {
+  id             String        @id @default(uuid())
+  userId         String
+  sourceUrl      String
+  sourcePlatform String?
+  sourceTitle    String?
+  sourceCaption  String?
+  sourceAuthor   String?
+  sourceThumbUrl String?
+  status         ImportStatus  @default(QUEUED)
+  stage          ImportStage   @default(CREATED)
+  errorCode      String?
+  errorMessage   String?
+  confidence     Float?
+  rawDownloader  Json?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  completedAt    DateTime?
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  draft          RoutineDraft?
+  routine        Routine?
+
+  @@index([userId, createdAt])
+  @@index([status, stage])
+}
+
+model RoutineDraft {
+  id                       String    @id @default(uuid())
+  importJobId              String    @unique
+  title                    String
+  estimatedDurationMinutes Int?
+  confidence               Float?
+  rawAiJson                Json
+  routineJson              Json
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+  importJob                ImportJob @relation(fields: [importJobId], references: [id], onDelete: Cascade)
+}
+
+model Routine {
+  id                       String       @id @default(uuid())
+  userId                   String
+  importJobId              String?      @unique
+  sourceUrl                String?
+  title                    String
+  estimatedDurationMinutes Int?
+  createdAt                DateTime     @default(now())
+  updatedAt                DateTime     @updatedAt
+  user                     User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  importJob                ImportJob?   @relation(fields: [importJobId], references: [id], onDelete: SetNull)
+  exercises                Exercise[]
+  workoutLogs              WorkoutLog[]
+
+  @@index([userId, createdAt])
+}
+
+model Exercise {
+  id              String   @id @default(uuid())
+  routineId       String
+  name            String
+  sets            Int?
+  reps            String?
+  restSeconds     Int?
+  equipment       String[]
+  muscleGroup     String?
+  notes           String?
+  sourceTimestamp String?
+  confidence      Float?
+  sortOrder       Int
+  createdAt       DateTime @default(now())
+  routine         Routine  @relation(fields: [routineId], references: [id], onDelete: Cascade)
+
+  @@index([routineId, sortOrder])
+}
+
+model WorkoutLog {
+  id              String   @id @default(uuid())
+  userId          String
+  routineId       String
+  completedAt     DateTime @default(now())
+  durationSeconds Int?
+  completedData   Json?
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  routine         Routine  @relation(fields: [routineId], references: [id], onDelete: Cascade)
+
+  @@index([userId, completedAt])
+  @@index([routineId, completedAt])
+}
+
+model UsageLimit {
+  id                 String   @id @default(uuid())
+  userId             String
+  dateKey            String
+  importsCount       Int      @default(0)
+  failedImportsCount Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dateKey])
+}
