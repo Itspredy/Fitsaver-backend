@@ -1,0 +1,46 @@
+import { Worker } from "bullmq";
+import * as Sentry from "@sentry/node";
+import { config } from "./config.js";
+import { prisma } from "./db/prisma.js";
+import { logger } from "./logger.js";
+import { closeQueueConnections, getRedisConnection, type ImportJobPayload } from "./queues/import-queue.js";
+import { processImport } from "./services/import-processor.js";
+
+if (config.SENTRY_DSN) {
+  Sentry.init({ dsn: config.SENTRY_DSN, environment: config.NODE_ENV });
+}
+
+const worker = new Worker<ImportJobPayload>(
+  "import-video",
+  async (job) => {
+    logger.info({ jobId: job.id, importJobId: job.data.importJobId }, "Processing import job");
+    await processImport(job.data.importJobId);
+  },
+  {
+    connection: getRedisConnection(),
+    concurrency: 2
+  }
+);
+
+worker.on("completed", (job) => {
+  logger.info({ jobId: job.id, importJobId: job.data.importJobId }, "Import job completed");
+});
+
+worker.on("failed", (job, error) => {
+  logger.error({ jobId: job?.id, error }, "Import job failed");
+  if (config.SENTRY_DSN) {
+    Sentry.captureException(error);
+  }
+});
+
+logger.info("Worker started");
+
+async function shutdown(signal: string) {
+  logger.info({ signal }, "Shutting down worker");
+  await worker.close();
+  await closeQueueConnections();
+  await prisma.$disconnect();
+}
+
+process.once("SIGINT", () => void shutdown("SIGINT"));
+process.once("SIGTERM", () => void shutdown("SIGTERM"));

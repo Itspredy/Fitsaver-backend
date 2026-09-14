@@ -1,0 +1,49 @@
+export class AppError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode = 500,
+    public readonly code = "INTERNAL_ERROR"
+  ) {
+    super(message);
+  }
+}
+
+export function toErrorMessage(error: unknown) {
+  if (error instanceof Error) {
+    return error.message;
+  }
+
+  return "Unknown error";
+}
+
+const friendlyFailureMessages: Record<string, string> = {
+  DAILY_LIMIT_REACHED: "Daily import limit reached.",
+  DOWNLOADER_NOT_READY: "We could not read this link yet. Please try again in a moment.",
+  VIDEO_URL_MISSING: "We could not find a playable video for this link.",
+  RAPIDAPI_FAILED: "The video downloader is temporarily unavailable. Please try again.",
+  VIDEO_DOWNLOAD_FAILED: "We could not download the video. Please check the link and try again.",
+  VIDEO_TOO_LARGE: "This video is too large to import.",
+  VIDEO_TOO_LONG: "This video is longer than the current import limit.",
+  VIDEO_DURATION_UNKNOWN: "We could not read this video's duration.",
+  NO_VIDEO_FRAMES: "We could not find workout frames in this video.",
+  GROQ_FAILED: "Audio transcription is temporarily unavailable. Please try again.",
+  GEMINI_FAILED: "Workout analysis is temporarily unavailable. Please try again.",
+  GEMINI_EMPTY: "Workout analysis did not return a usable routine.",
+  MEDIA_COMMAND_FAILED: "We could not process this video.",
+  MISSING_RAPIDAPI_KEY: "Downloader configuration is missing.",
+  MISSING_GEMINI_API_KEY: "Workout analysis configuration is missing."
+};
+
+export function toAppFailure(error: unknown) {
+  if (error instanceof AppError) {
+    return {
+      code: error.code,
+      message: friendlyFailureMessages[error.code] ?? error.message
+    };
+  }
+
+  return {
+    code: "INTERNAL_ERROR",
+    message: "Something went wrong while importing this workout."
+  };
+}
