@@ -32,6 +32,14 @@ enum ImportStage {
   ERROR
 }
 
+enum LinkSupportStatus {
+  SUPPORTED
+  COMING_SOON
+  UNSUPPORTED
+  PRIVATE_OR_RESTRICTED
+  UNKNOWN
+}
+
 model User {
   id           String        @id @default(uuid())
   deviceId     String?       @unique
@@ -46,6 +54,7 @@ model User {
 model ImportJob {
   id             String        @id @default(uuid())
   userId         String
+  clientRequestId String?
   sourceUrl      String
   sourcePlatform String?
   sourceTitle    String?
@@ -66,7 +75,22 @@ model ImportJob {
   routine        Routine?
 
   @@index([userId, createdAt])
+  @@unique([userId, clientRequestId])
   @@index([status, stage])
+}
+
+model LinkIdentification {
+  id            String            @id @default(uuid())
+  normalizedUrl String            @unique
+  platform      String
+  sourceId      String?
+  status        LinkSupportStatus
+  result        Json
+  verifiedAt    DateTime          @default(now())
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  @@index([platform, status])
 }
 
 model RoutineDraft {
@@ -121,15 +145,18 @@ model Exercise {
 model WorkoutLog {
   id              String   @id @default(uuid())
   userId          String
-  routineId       String
+  routineId       String?
+  routineTitle    String?
+  clientCompletionId String?
   completedAt     DateTime @default(now())
   durationSeconds Int?
   completedData   Json?
   user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  routine         Routine  @relation(fields: [routineId], references: [id], onDelete: Cascade)
+  routine         Routine? @relation(fields: [routineId], references: [id], onDelete: SetNull)
 
   @@index([userId, completedAt])
   @@index([routineId, completedAt])
+  @@unique([userId, clientCompletionId])
 }
 
 model UsageLimit {
