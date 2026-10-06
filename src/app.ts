@@ -7,6 +7,7 @@ import { config } from "./config.js";
 import { AppError, toAppFailure, toErrorMessage } from "./utils/errors.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { registerImportRoutes } from "./routes/imports.js";
+import { registerLinkRoutes } from "./routes/links.js";
 import { registerRoutineRoutes } from "./routes/routines.js";
 import { registerWorkoutLogRoutes } from "./routes/workout-logs.js";
 
@@ -64,6 +65,7 @@ export async function buildApp() {
   });
 
   await registerHealthRoutes(app);
+  await registerLinkRoutes(app);
   await registerImportRoutes(app);
   await registerRoutineRoutes(app);
   await registerWorkoutLogRoutes(app);

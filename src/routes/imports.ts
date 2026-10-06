@@ -1,159 +1,98 @@
 import type { FastifyInstance } from "fastify";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { getImportQueue } from "../queues/import-queue.js";
+import { identifyLink } from "../services/link-identification.js";
 import { acceptRoutineSchema } from "../schemas/routine.js";
 import { AppError } from "../utils/errors.js";
+import { resolveUser } from "../utils/identity.js";
+import { routineDto, routineInclude } from "../utils/routine-dto.js";
 
 const createImportSchema = z.object({
-  sourceUrl: z.string().url().refine((value) => {
-    const protocol = new URL(value).protocol;
-    return protocol === "http:" || protocol === "https:";
-  }, "Only HTTP and HTTPS source URLs are supported."),
-  deviceId: z.string().min(16).max(200)
+  sourceUrl: z.string().min(1).max(2_000),
+  clientRequestId: z.string().uuid()
 });
 
 export async function registerImportRoutes(app: FastifyInstance) {
   app.post("/imports", async (request, reply) => {
     const input = createImportSchema.parse(request.body);
-    const user = await prisma.user.upsert({
-      where: { deviceId: input.deviceId },
-      update: {},
-      create: { deviceId: input.deviceId }
-    });
-
+    const user = await resolveUser(request);
+    const link = await identifyLink(input.sourceUrl);
+    if (!link.canImport) throw new AppError(link.message, 422, link.status === "COMING_SOON" ? "PLATFORM_COMING_SOON" : "PLATFORM_UNSUPPORTED");
+    const existing = await prisma.importJob.findUnique({ where: { userId_clientRequestId: { userId: user.id, clientRequestId: input.clientRequestId } } });
+    if (existing) return reply.code(202).send({ importId: existing.id, status: existing.status });
     const dateKey = new Date().toISOString().slice(0, 10);
-    const importJob = await prisma.$transaction(async (tx) => {
-      const usage = await tx.usageLimit.upsert({
-        where: { userId_dateKey: { userId: user.id, dateKey } },
-        update: {},
-        create: { userId: user.id, dateKey }
-      });
-
-      if (usage.importsCount >= config.DAILY_IMPORT_LIMIT) {
-        throw new AppError("Daily import limit reached.", 429, "DAILY_LIMIT_REACHED");
-      }
-
-      const job = await tx.importJob.create({
-        data: {
-          userId: user.id,
-          sourceUrl: input.sourceUrl,
-          status: "QUEUED",
-          stage: "CREATED"
-        }
-      });
-
-      await tx.usageLimit.update({
-        where: { userId_dateKey: { userId: user.id, dateKey } },
-        data: { importsCount: { increment: 1 } }
-      });
-
-      return job;
-    }, {
-      isolationLevel: "Serializable"
-    });
-
+    let job;
     try {
-      await getImportQueue().add(
-        "process-import",
-        { importJobId: importJob.id },
-        { jobId: importJob.id }
-      );
+      job = await prisma.$transaction(async tx => {
+        const usage = await tx.usageLimit.upsert({ where: { userId_dateKey: { userId: user.id, dateKey } }, update: {}, create: { userId: user.id, dateKey } });
+        if (usage.importsCount >= config.DAILY_IMPORT_LIMIT) throw new AppError("Daily import limit reached. Try again tomorrow.", 429, "DAILY_LIMIT_REACHED");
+        const created = await tx.importJob.create({ data: { ...input, sourceUrl: link.normalizedUrl, userId: user.id, status: "QUEUED", stage: "CREATED" } });
+        await tx.usageLimit.update({ where: { id: usage.id }, data: { importsCount: { increment: 1 } } });
+        return created;
+      }, { isolationLevel: "Serializable" });
     } catch (error) {
-      await prisma.$transaction([
-        prisma.importJob.update({
-          where: { id: importJob.id },
-          data: {
-            status: "FAILED",
-            stage: "ERROR",
-            errorCode: "QUEUE_UNAVAILABLE",
-            errorMessage: "We could not start this import. Please try again."
-          }
-        }),
-        prisma.usageLimit.update({
-          where: { userId_dateKey: { userId: user.id, dateKey } },
-          data: { importsCount: { decrement: 1 } }
-        })
-      ]);
+      if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(error.code)) {
+        const duplicate = await prisma.importJob.findUnique({ where: { userId_clientRequestId: { userId: user.id, clientRequestId: input.clientRequestId } } });
+        if (duplicate) return reply.code(202).send({ importId: duplicate.id, status: duplicate.status });
+        throw new AppError("Another import is starting. Try again in a moment.", 409, "IMPORT_BUSY");
+      }
       throw error;
     }
-
-    return reply.status(202).send({
-      importId: importJob.id,
-      userId: user.id,
-      status: importJob.status
-    });
-  });
-
-  app.get("/imports/:id", async (request) => {
-    const params = z.object({ id: z.string().uuid() }).parse(request.params);
-    const importJob = await prisma.importJob.findUnique({
-      where: { id: params.id },
-      include: { draft: true, routine: { include: { exercises: true } } }
-    });
-
-    if (!importJob) {
-      throw new AppError("Import job not found.", 404, "IMPORT_NOT_FOUND");
+    try {
+      await getImportQueue().add("process-import", { importJobId: job.id }, { jobId: job.id });
+    } catch {
+      await prisma.$transaction([
+        prisma.importJob.update({ where: { id: job.id }, data: { status: "FAILED", stage: "ERROR", errorCode: "QUEUE_UNAVAILABLE", errorMessage: "We could not start this import. Please try again." } }),
+        prisma.usageLimit.update({ where: { userId_dateKey: { userId: user.id, dateKey } }, data: { importsCount: { decrement: 1 } } })
+      ]);
+      // Return the durable job so the client can recover even after a timeout.
     }
-
-    return importJob;
+    return reply.code(202).send({ importId: job.id, status: job.status });
   });
-
-  app.post("/imports/:id/accept", async (request) => {
-    const params = z.object({ id: z.string().uuid() }).parse(request.params);
+  app.get("/imports/:id", async request => {
+    const user = await resolveUser(request);
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const job = await prisma.importJob.findFirst({
+      where: { id, userId: user.id },
+      include: { draft: true, routine: { include: routineInclude } }
+    });
+    if (!job) throw new AppError("Import not found.", 404, "IMPORT_NOT_FOUND");
+    // Provider payloads/transcripts/internal identity never belong in mobile responses.
+    return {
+      id: job.id, sourceUrl: job.sourceUrl, sourcePlatform: job.sourcePlatform, sourceTitle: job.sourceTitle,
+      sourceThumbUrl: job.sourceThumbUrl, sourceAuthor: job.sourceAuthor, status: job.status, stage: job.stage,
+      confidence: job.confidence, errorCode: job.errorCode, errorMessage: job.errorMessage,
+      draft: job.draft ? { routineJson: job.draft.routineJson } : null,
+      routine: job.routine ? routineDto(job.routine) : null
+    };
+  });
+  app.post("/imports/:id/accept", async request => {
+    const user = await resolveUser(request);
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const input = acceptRoutineSchema.parse(request.body);
-    const importJob = await prisma.importJob.findUnique({
-      where: { id: params.id },
-      include: { draft: true, routine: { include: { exercises: true } } }
-    });
-
-    if (!importJob || !importJob.draft) {
-      throw new AppError("Routine draft not found.", 404, "DRAFT_NOT_FOUND");
-    }
-
-    if (importJob.routine) {
-      return importJob.routine;
-    }
-
-    const routine = await prisma.$transaction(async (tx) => {
-      const created = await tx.routine.create({
-        data: {
-          userId: importJob.userId,
-          importJobId: importJob.id,
-          sourceUrl: input.sourceUrl ?? importJob.sourceUrl,
-          title: input.title,
+    try {
+      return await prisma.$transaction(async tx => {
+        const job = await tx.importJob.findFirst({ where: { id, userId: user.id }, include: { draft: true, routine: { include: routineInclude } } });
+        if (!job?.draft) throw new AppError("Draft not found.", 404, "DRAFT_NOT_FOUND");
+        if (job.routine) return routineDto(job.routine);
+        if (job.status !== "NEEDS_REVIEW") throw new AppError("This import is no longer ready to save.", 409, "DRAFT_UNAVAILABLE");
+        const routine = await tx.routine.create({ data: {
+          userId: user.id, importJobId: id, sourceUrl: job.sourceUrl, title: input.title,
           estimatedDurationMinutes: input.estimatedDurationMinutes,
-          exercises: {
-            create: input.exercises.map((exercise, index) => ({
-              name: exercise.name,
-              sets: exercise.sets,
-              reps: exercise.reps,
-              restSeconds: exercise.restSeconds,
-              equipment: exercise.equipment,
-              muscleGroup: exercise.muscleGroup,
-              notes: exercise.notes,
-              sourceTimestamp: exercise.sourceTimestamp,
-              confidence: exercise.confidence,
-              sortOrder: index
-            }))
-          }
-        },
-        include: { exercises: true }
+          exercises: { create: input.exercises.map((exercise, sortOrder) => ({ ...exercise, sortOrder })) }
+        }, include: routineInclude });
+        await tx.importJob.update({ where: { id }, data: { status: "COMPLETED", stage: "DONE", completedAt: new Date() } });
+        return routineDto(routine);
       });
-
-      await tx.importJob.update({
-        where: { id: importJob.id },
-        data: {
-          status: "COMPLETED",
-          stage: "DONE",
-          completedAt: new Date()
-        }
-      });
-
-      return created;
-    });
-
-    return routine;
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        const existing = await prisma.routine.findFirst({ where: { importJobId: id, userId: user.id }, include: routineInclude });
+        if (existing) return routineDto(existing);
+      }
+      throw error;
+    }
   });
 }
