@@ -1,0 +1,3 @@
+ALTER TABLE "ImportJob" ADD COLUMN "videoDurationSeconds" DOUBLE PRECISION;
+ALTER TABLE "Routine" ADD COLUMN "videoDurationSeconds" DOUBLE PRECISION;
+ALTER TABLE "Exercise" ADD COLUMN "markerSeconds" DOUBLE PRECISION;

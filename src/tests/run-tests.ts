@@ -7,4 +7,5 @@ import "./temp.test.js";
 import "./link-support.test.js";
 import "./import-usage.test.js";
 import "./media.test.js";
+import "./milestones.test.js";
 import "./config.test.js";

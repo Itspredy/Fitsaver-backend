@@ -8,6 +8,8 @@ import sharp from "sharp";
 import { config } from "../config.js";
 import { AppError } from "../utils/errors.js";
 
+export type SampledFrame = { path: string; seconds: number };
+
 type CommandResult = {
   stdout: string;
   stderr: string;
@@ -36,15 +38,22 @@ async function runCommand(command: string, args: string[]) {
   });
 }
 
-export async function downloadVideoToFile(videoUrl: string, outputPath: string) {
-  const response = await fetch(videoUrl, { signal: AbortSignal.timeout(60_000) });
+export async function downloadVideoToFile(videoUrl: string, outputPath: string, signal?: AbortSignal) {
+  const transferSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000);
+  let response: Response;
+  try {
+    response = await fetch(videoUrl, { signal: transferSignal });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new AppError("Video download failed. Please try again.", 502, "VIDEO_DOWNLOAD_FAILED");
+  }
 
   if (!response.ok || !response.body) {
     throw new AppError(`Video download failed with HTTP ${response.status}.`, 502, "VIDEO_DOWNLOAD_FAILED");
   }
 
   const contentLength = response.headers.get("content-length");
-  if (contentLength && Number.parseInt(contentLength, 10) > config.MAX_VIDEO_BYTES) {
+  if (contentLength && Number.parseInt(contentLength, 10) > config.MAX_MEDIA_TRANSFER_BYTES) {
     throw new AppError("Video file is too large.", 413, "VIDEO_TOO_LARGE");
   }
 
@@ -52,7 +61,7 @@ export async function downloadVideoToFile(videoUrl: string, outputPath: string) 
   const sizeLimiter = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       downloadedBytes += chunk.length;
-      if (downloadedBytes > config.MAX_VIDEO_BYTES) {
+      if (downloadedBytes > config.MAX_MEDIA_TRANSFER_BYTES) {
         callback(new AppError("Video file is too large.", 413, "VIDEO_TOO_LARGE"));
         return;
       }
@@ -60,12 +69,19 @@ export async function downloadVideoToFile(videoUrl: string, outputPath: string) 
     }
   });
 
-  await pipeline(Readable.fromWeb(response.body), sizeLimiter, createWriteStream(outputPath));
+  try {
+    await pipeline(Readable.fromWeb(response.body), sizeLimiter, createWriteStream(outputPath), { signal: transferSignal });
+  } catch (error) {
+    if (error instanceof AppError || signal?.aborted) throw error;
+    throw new AppError("Video download failed. Please try again.", 502, "VIDEO_DOWNLOAD_FAILED");
+  }
 
   const file = await stat(outputPath);
-  if (file.size > config.MAX_VIDEO_BYTES) {
+  if (file.size > config.MAX_MEDIA_TRANSFER_BYTES) {
     throw new AppError("Video file is too large.", 413, "VIDEO_TOO_LARGE");
   }
+  const providedType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+  return { bytes: file.size, contentType: providedType?.startsWith("video/") ? providedType : "video/mp4" };
 }
 
 export async function getVideoDurationSeconds(videoPath: string) {
@@ -80,7 +96,7 @@ export async function getVideoDurationSeconds(videoPath: string) {
   ]);
 
   const duration = Number.parseFloat(result.stdout.trim());
-  if (!Number.isFinite(duration)) {
+  if (!Number.isFinite(duration) || duration <= 0) {
     throw new AppError("Could not read video duration.", 422, "VIDEO_DURATION_UNKNOWN");
   }
 
@@ -124,11 +140,11 @@ export async function extractSelectedFrames(videoPath: string, frameDir: string)
     .sort()
     .map((name) => join(frameDir, name));
 
-  const compressed = await Promise.all(
+  const compressed: SampledFrame[] = await Promise.all(
     files.map(async (file, index) => {
       const output = join(frameDir, `selected-${String(index + 1).padStart(2, "0")}.jpg`);
       await sharp(file).resize({ width: 512, withoutEnlargement: true }).jpeg({ quality: 72 }).toFile(output);
-      return output;
+      return { path: output, seconds: index * config.FRAME_SAMPLE_SECONDS };
     })
   );
 

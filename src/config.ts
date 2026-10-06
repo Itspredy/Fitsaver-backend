@@ -14,7 +14,8 @@ export const envSchema = z.object({
   GEMINI_API_KEY: z.string().optional(),
   GEMINI_MODEL: z.string().default("gemini-3.6-flash"),
   SENTRY_DSN: z.string().optional(),
-  MAX_VIDEO_BYTES: z.coerce.number().int().positive().default(104_857_600),
+  // Operational transfer guard, separate from the 10/day and 100/month import quotas.
+  MAX_MEDIA_TRANSFER_BYTES: z.coerce.number().int().positive().default(536_870_912),
   MAX_VIDEO_SECONDS: z.coerce.number().int().positive().default(90),
   FRAME_SAMPLE_SECONDS: z.coerce.number().int().positive().default(3),
   DAILY_IMPORT_LIMIT: z.coerce.number().int().positive().default(10),

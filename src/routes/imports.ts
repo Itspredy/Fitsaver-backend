@@ -9,6 +9,7 @@ import { importUsageKeys, releaseImportUsage, reserveImportUsage } from "../serv
 import { acceptRoutineSchema } from "../schemas/routine.js";
 import { AppError } from "../utils/errors.js";
 import { resolveUser } from "../utils/identity.js";
+import { assertMarkerWithinVideo, draftExercises, retainSuggestedMarkers } from "../utils/markers.js";
 import { routineDto, routineInclude } from "../utils/routine-dto.js";
 
 const createImportSchema = z.object({
@@ -66,6 +67,7 @@ export async function registerImportRoutes(app: FastifyInstance) {
     return {
       id: job.id, sourceUrl: job.sourceUrl, sourcePlatform: job.sourcePlatform, sourceTitle: job.sourceTitle,
       sourceThumbUrl: job.sourceThumbUrl, sourceAuthor: job.sourceAuthor, status: job.status, stage: job.stage,
+      videoDurationSeconds: job.videoDurationSeconds,
       confidence: job.confidence, errorCode: job.errorCode, errorMessage: job.errorMessage,
       draft: job.draft ? { routineJson: job.draft.routineJson } : null,
       routine: job.routine ? routineDto(job.routine) : null
@@ -81,10 +83,13 @@ export async function registerImportRoutes(app: FastifyInstance) {
         if (!job?.draft) throw new AppError("Draft not found.", 404, "DRAFT_NOT_FOUND");
         if (job.routine) return routineDto(job.routine);
         if (job.status !== "NEEDS_REVIEW") throw new AppError("This import is no longer ready to save.", 409, "DRAFT_UNAVAILABLE");
+        const exercises = retainSuggestedMarkers(input.exercises, draftExercises(job.draft.routineJson));
+        exercises.forEach(exercise => assertMarkerWithinVideo(exercise.markerSeconds, job.videoDurationSeconds));
         const routine = await tx.routine.create({ data: {
           userId: user.id, importJobId: id, sourceUrl: job.sourceUrl, title: input.title,
           estimatedDurationMinutes: input.estimatedDurationMinutes,
-          exercises: { create: input.exercises.map((exercise, sortOrder) => ({ ...exercise, sortOrder })) }
+          videoDurationSeconds: job.videoDurationSeconds,
+          exercises: { create: exercises.map((exercise, sortOrder) => ({ ...exercise, sortOrder })) }
         }, include: routineInclude });
         await tx.importJob.update({ where: { id }, data: { status: "COMPLETED", stage: "DONE", completedAt: new Date() } });
         return routineDto(routine);

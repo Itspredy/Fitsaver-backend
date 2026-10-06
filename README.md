@@ -7,15 +7,12 @@ Railway-ready TypeScript backend that converts a social workout video URL into a
 1. The iOS app sends `POST /imports` with a social URL and stable device ID.
 2. Fastify creates a Postgres import record and enqueues a BullMQ job in Redis.
 3. The worker asks Social Download All In One for metadata and a temporary media URL.
-4. Caption text is parsed first. If it contains a usable routine, processing stops here and frames/Gemini are skipped.
-5. Otherwise the video is streamed to a unique operating-system temp directory with byte and duration limits.
-6. FFmpeg extracts audio when an audio stream exists. Groq Whisper transcribes it only when a key is configured.
-7. If the local parser cannot form a draft from caption plus transcript, Gemini receives the title, caption, and transcript as text-only context.
-8. If text-only Gemini can form a routine, processing stops there and frames are skipped.
-9. If text-only Gemini says the text has no workout content, FFmpeg samples a frame every three seconds across the full video and Sharp compresses the frames.
-10. Gemini receives those frames plus text context and returns structured workout JSON.
-11. The app polls `GET /imports/:id`, lets the user edit the draft, then calls `POST /imports/:id/accept`.
-12. The worker deletes video, audio, and frames after both success and failure. Raw media is never stored in Postgres.
+4. Caption text is parsed first for exercise names, but every import still downloads its video to a unique temporary directory and validates its duration (90 seconds maximum).
+5. If captions are insufficient, FFmpeg extracts audio and Groq transcribes it; text-only Gemini runs only when local text parsing still cannot form a draft.
+6. If text analysis cannot form a routine, FFmpeg samples frames every three seconds across the full video for Gemini's visual routine extraction.
+7. Every successful new import uses time-labelled frames to suggest the first identifiable video milestone for each exercise; uncertain milestones remain unset.
+8. The app polls `GET /imports/:id`, lets the user edit the draft, then calls `POST /imports/:id/accept`.
+9. The worker deletes temporary video, audio, and frames after processing. Once a routine is saved, its owner can request a fresh temporary download through `GET /routines/:id/video` for later phone-side offline storage.
 
 ## Stack
 
@@ -59,14 +56,18 @@ This machine may block npm lifecycle child processes with `spawn EPERM`. The pro
 ## API routes
 
 - `GET /health` - liveness check; intentionally does not require Postgres or Redis.
-- `POST /imports` - body: `{ "sourceUrl": "https://...", "deviceId": "stable-ios-install-id" }`.
+- `POST /imports` - body: `{ "sourceUrl": "https://...", "clientRequestId": "uuid" }`; send the stable installation ID in `X-Device-Id`.
 - `GET /imports/:id` - current job stage, draft, and accepted routine.
 - `POST /imports/:id/accept` - edited routine draft from the app.
-- `GET /routines?userId=:userId` - routines belonging to a user.
+- `GET /routines` - routines belonging to the `X-Device-Id` owner.
 - `GET /routines/:id` - routine and ordered exercises.
+- `PATCH /routines/:id/exercises/:exerciseId/marker` - set or clear one exercise's video milestone.
+- `GET /routines/:id/video` - owner-checked video delivery for a saved routine; no permanent server copy.
 - `POST /workout-logs` - record a completed workout.
 
-`POST /imports` returns both `importId` and `userId`. A stable, random `deviceId` of at least 16 characters is required. V1 device identity is a usage key, not strong user authentication; add Sign in with Apple or App Attest before exposing expensive imports at large scale. That later change does not affect the media worker.
+`POST /imports` returns `importId` and `status`. A stable, random `X-Device-Id` of at least 16 characters is required. V1 device identity is a usage key, not strong user authentication; add Sign in with Apple or App Attest before exposing expensive imports at large scale. That later change does not affect the media worker.
+
+New import responses include `videoDurationSeconds`; review drafts and routine exercises include nullable `markerSeconds`. Routine responses also include `videoDurationSeconds`. Update one marker with `{ "markerSeconds": 12 }` or `{ "markerSeconds": null }`. `GET /routines/:id/video` returns video bytes only for a saved routine owned by the caller; it does not spend another import slot. Older routines without a validated duration do not receive automatic video backfill.
 
 ## Railway deployment
 
@@ -99,13 +100,13 @@ GEMINI_API_KEY=...
 NODE_ENV=production
 ```
 
-Optional controls are documented in `.env.example`. No bucket, volume, or object store is needed for V1; Railway's ephemeral filesystem is used only while one job is processing.
+`MAX_MEDIA_TRANSFER_BYTES` can override the 512 MiB operational transfer guard. No bucket, volume, or object store is needed for V1; Railway's ephemeral filesystem is used only during import processing and a routine owner's video delivery request. The frontend must still save the delivered file on the phone before claiming offline playback.
 
 ## Current guardrails
 
 - 10 imports per device/user per UTC day by default
 - 100 imports per device/user per UTC calendar month by default
-- 100 MB maximum downloaded video
+- 512 MiB operational transfer guard by default (`MAX_MEDIA_TRANSFER_BYTES`), separate from the import-count quotas; the older `MAX_VIDEO_BYTES` setting no longer applies
 - 90-second maximum video duration
 - full-video frame sampling every three seconds (up to about 30 frames at the 90-second limit)
 - three BullMQ attempts with exponential backoff
@@ -115,7 +116,7 @@ Optional controls are documented in `.env.example`. No bucket, volume, or object
 - transactional routine acceptance and usage counting
 - temp cleanup in a `finally` block
 - no full-video Gemini upload
-- frame extraction is skipped whenever caption/transcript parsing or text-only Gemini produces a good routine draft
+- time-labelled frames are analyzed for milestones even when captions or transcripts produce the routine draft
 
 ## Verification boundary
 

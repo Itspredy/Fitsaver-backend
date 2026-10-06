@@ -3,6 +3,7 @@ import { z } from "zod";
 import { config } from "../config.js";
 import { routineDraftSchema, type RoutineDraft } from "../schemas/routine.js";
 import { AppError } from "../utils/errors.js";
+import type { SampledFrame } from "./media.js";
 
 const exerciseJsonSchema = {
   type: "object",
@@ -152,27 +153,20 @@ export async function analyzeTextWithGemini(input: {
 export async function analyzeFramesWithGemini(input: {
   caption?: string;
   transcript?: string;
-  framePaths: string[];
+  frames: SampledFrame[];
 }): Promise<RoutineDraft> {
   if (!config.GEMINI_API_KEY) {
     throw new AppError("GEMINI_API_KEY is not configured.", 500, "MISSING_GEMINI_API_KEY");
   }
 
-  if (input.framePaths.length === 0) {
+  if (input.frames.length === 0) {
     throw new AppError("No frames were extracted from the video.", 422, "NO_VIDEO_FRAMES");
   }
 
-  const imageParts = await Promise.all(
-    input.framePaths.map(async (framePath) => ({
-      inlineData: {
-        mimeType: "image/jpeg",
-        data: (await readFile(framePath)).toString("base64")
-      }
-    }))
-  );
+  const imageParts = await frameParts(input.frames);
 
   const prompt = [
-    "You are extracting a gym workout routine from selected frames of a short social workout video.",
+    "You are extracting a gym workout routine from time-labelled frames of a short social workout video.",
     "Use the caption and transcript when available, but do not invent sets, reps, or rest if not visible or spoken.",
     "Identify exercises in order. Read overlay text from frames if present.",
     "Return only valid JSON matching this shape:",
@@ -187,4 +181,78 @@ export async function analyzeFramesWithGemini(input: {
       responseJsonSchema: routineDraftJsonSchema
     })
   );
+}
+
+async function frameParts(frames: SampledFrame[]) {
+  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+  for (const [index, frame] of frames.entries()) {
+    parts.push({ text: `Frame ${index} at ${frame.seconds} seconds:` });
+    parts.push({ inlineData: { mimeType: "image/jpeg", data: (await readFile(frame.path)).toString("base64") } });
+  }
+  return parts;
+}
+
+const markerResponseSchema = z.object({
+  markers: z.array(z.object({
+    exerciseIndex: z.number().int().nonnegative(),
+    frameIndex: z.number().int().nonnegative().nullable(),
+    confidence: z.number().min(0).max(1)
+  }))
+});
+
+export function normalizeMarkerSuggestions(
+  response: unknown,
+  frames: SampledFrame[],
+  exerciseCount: number,
+  durationSeconds: number
+) {
+  const { markers } = markerResponseSchema.parse(response);
+  const result: Array<number | null> = Array.from({ length: exerciseCount }, () => null);
+  for (const marker of markers) {
+    if (marker.exerciseIndex >= exerciseCount || marker.frameIndex === null || marker.confidence < 0.7) continue;
+    const frame = frames[marker.frameIndex];
+    if (!frame) continue;
+    const seconds = Math.min(frame.seconds, durationSeconds);
+    const previous = result[marker.exerciseIndex];
+    result[marker.exerciseIndex] = previous === null ? seconds : Math.min(previous, seconds);
+  }
+  return result;
+}
+
+export async function suggestExerciseMarkers(input: {
+  frames: SampledFrame[];
+  exercises: Array<{ name: string }>;
+  durationSeconds: number;
+}) {
+  if (!config.GEMINI_API_KEY) throw new AppError("GEMINI_API_KEY is not configured.", 500, "MISSING_GEMINI_API_KEY");
+  if (input.frames.length === 0) return input.exercises.map(() => null);
+  const parts = await frameParts(input.frames);
+  const prompt = [
+    "Find the first clearly identifiable appearance of each listed workout exercise in these time-labelled video frames.",
+    "Return the zero-based frameIndex for each exercise. Use null if the exercise is not clearly visible or named in the frames. Do not guess or space markers evenly.",
+    "Only use the supplied frames as evidence. One result per exerciseIndex, in the same order as the list.",
+    `Exercises: ${JSON.stringify(input.exercises.map((exercise, exerciseIndex) => ({ exerciseIndex, name: exercise.name })))}`
+  ].join("\n");
+  const response = await callGeminiJson({
+    parts: [{ text: prompt }, ...parts],
+    responseJsonSchema: {
+      type: "object",
+      properties: {
+        markers: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              exerciseIndex: { type: "integer", minimum: 0 },
+              frameIndex: { anyOf: [{ type: "integer", minimum: 0 }, { type: "null" }] },
+              confidence: { type: "number", minimum: 0, maximum: 1 }
+            },
+            required: ["exerciseIndex", "frameIndex", "confidence"]
+          }
+        }
+      },
+      required: ["markers"]
+    }
+  });
+  return normalizeMarkerSuggestions(response, input.frames, input.exercises.length, input.durationSeconds);
 }
