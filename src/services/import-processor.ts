@@ -2,11 +2,12 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
+import { logger } from "../logger.js";
 import { routineDraftSchema, type RoutineDraft } from "../schemas/routine.js";
 import { toAppFailure } from "../utils/errors.js";
 import { cleanupTempDir, createJobTempDir } from "../utils/temp.js";
 import { tryBuildDraftFromText } from "./draft-builder.js";
-import { analyzeFramesWithGemini, analyzeTextWithGemini } from "./gemini.js";
+import { analyzeFramesWithGemini, analyzeTextWithGemini, suggestExerciseMarkers } from "./gemini.js";
 import { transcribeAudio } from "./groq.js";
 import {
   downloadVideoToFile,
@@ -77,11 +78,9 @@ export async function processImport(importJobId: string) {
       data: { stage: "CAPTION_CHECK" }
     });
 
-    const captionDraft = tryBuildDraftFromText(download.caption ?? "", download.title ?? "Imported Workout");
-    if (captionDraft) {
-      await saveDraft(importJobId, captionDraft, { source: "caption" });
-      return;
-    }
+    let draft = tryBuildDraftFromText(download.caption ?? "", download.title ?? "Imported Workout");
+    let source = "caption";
+    let transcript = "";
 
     tempDir = await createJobTempDir(importJobId);
     const videoPath = join(tempDir, "source.mp4");
@@ -90,72 +89,50 @@ export async function processImport(importJobId: string) {
     await mkdir(frameDir, { recursive: true });
 
     await downloadVideoToFile(download.videoUrl, videoPath);
-    await getVideoDurationSeconds(videoPath);
-
+    const durationSeconds = await getVideoDurationSeconds(videoPath);
     await prisma.importJob.update({
       where: { id: importJobId },
-      data: { stage: "AUDIO_EXTRACT" }
+      data: { videoDurationSeconds: durationSeconds, stage: "DOWNLOADED" }
     });
 
-    const hasAudio = await extractAudioIfPresent(videoPath, audioPath);
-
-    await prisma.importJob.update({
-      where: { id: importJobId },
-      data: { stage: "TRANSCRIBING" }
-    });
-
-    const transcript = hasAudio ? await transcribeAudio(audioPath) : "";
-    const transcriptDraft = tryBuildDraftFromText(
-      [download.caption, transcript].filter(Boolean).join("\n"),
-      download.title ?? "Imported Workout"
-    );
-
-    if (transcriptDraft) {
-      await saveDraft(importJobId, transcriptDraft, { source: "transcript", transcript });
-      return;
+    if (!draft) {
+      await prisma.importJob.update({ where: { id: importJobId }, data: { stage: "AUDIO_EXTRACT" } });
+      const hasAudio = await extractAudioIfPresent(videoPath, audioPath);
+      await prisma.importJob.update({ where: { id: importJobId }, data: { stage: "TRANSCRIBING" } });
+      transcript = hasAudio ? await transcribeAudio(audioPath) : "";
+      draft = tryBuildDraftFromText(
+        [download.caption, transcript].filter(Boolean).join("\n"),
+        download.title ?? "Imported Workout"
+      );
+      source = "transcript";
     }
 
-    await prisma.importJob.update({
-      where: { id: importJobId },
-      data: { stage: "TEXT_ANALYSIS" }
-    });
-
-    const textDraft = await analyzeTextWithGemini({
-      title: download.title,
-      caption: download.caption,
-      transcript
-    });
-
-    if (textDraft) {
-      await saveDraft(importJobId, routineDraftSchema.parse(textDraft), {
-        source: "gemini_text",
-        transcript
-      });
-      return;
+    if (!draft) {
+      await prisma.importJob.update({ where: { id: importJobId }, data: { stage: "TEXT_ANALYSIS" } });
+      draft = await analyzeTextWithGemini({ title: download.title, caption: download.caption, transcript });
+      source = "gemini_text";
     }
 
-    await prisma.importJob.update({
-      where: { id: importJobId },
-      data: { stage: "SCENE_DETECT" }
-    });
+    let frames;
+    if (!draft) {
+      await prisma.importJob.update({ where: { id: importJobId }, data: { stage: "FRAME_ANALYSIS" } });
+      frames = await extractSelectedFrames(videoPath, frameDir);
+      draft = await analyzeFramesWithGemini({ caption: download.caption, transcript, frames });
+      source = "gemini_frames";
+    }
 
-    const frames = await extractSelectedFrames(videoPath, frameDir);
+    try {
+      await prisma.importJob.update({ where: { id: importJobId }, data: { stage: "FRAME_ANALYSIS" } });
+      frames ??= await extractSelectedFrames(videoPath, frameDir);
+      const markers = await suggestExerciseMarkers({ frames, exercises: draft.exercises, durationSeconds });
+      draft = { ...draft, exercises: draft.exercises.map((exercise, index) => ({
+        ...exercise, markerSeconds: markers[index] ?? null
+      })) };
+    } catch (error) {
+      logger.warn({ importJobId, error }, "Exercise milestone suggestions unavailable");
+    }
 
-    await prisma.importJob.update({
-      where: { id: importJobId },
-      data: { stage: "FRAME_ANALYSIS" }
-    });
-
-    const visualDraft = await analyzeFramesWithGemini({
-      caption: download.caption,
-      transcript,
-      framePaths: frames
-    });
-
-    await saveDraft(importJobId, routineDraftSchema.parse(visualDraft), {
-      source: "gemini_frames",
-      transcript
-    });
+    await saveDraft(importJobId, routineDraftSchema.parse(draft), { source, transcript });
   } catch (error) {
     const failure = toAppFailure(error);
     await prisma.importJob.update({

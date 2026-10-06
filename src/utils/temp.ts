@@ -1,4 +1,4 @@
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -10,4 +10,10 @@ export async function createJobTempDir(jobId: string) {
 
 export async function cleanupTempDir(dir: string) {
   await rm(dir, { recursive: true, force: true });
+}
+
+export async function createDownloadTempDir() {
+  const parent = join(tmpdir(), "workout-import");
+  await mkdir(parent, { recursive: true });
+  return mkdtemp(join(parent, "delivery-"));
 }

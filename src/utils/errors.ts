@@ -18,13 +18,17 @@ export function toErrorMessage(error: unknown) {
 
 const friendlyFailureMessages: Record<string, string> = {
   DAILY_LIMIT_REACHED: "Daily import limit reached.",
+  MONTHLY_LIMIT_REACHED: "Monthly import limit reached.",
   DOWNLOADER_NOT_READY: "We could not read this link yet. Please try again in a moment.",
   VIDEO_URL_MISSING: "We could not find a playable video for this link.",
   RAPIDAPI_FAILED: "The video downloader is temporarily unavailable. Please try again.",
   VIDEO_DOWNLOAD_FAILED: "We could not download the video. Please check the link and try again.",
-  VIDEO_TOO_LARGE: "This video is too large to import.",
+  VIDEO_TOO_LARGE: "This video exceeds the safe processing size.",
   VIDEO_TOO_LONG: "This video is longer than the current import limit.",
   VIDEO_DURATION_UNKNOWN: "We could not read this video's duration.",
+  VIDEO_UNAVAILABLE: "Offline video is unavailable for this workout.",
+  VIDEO_CHANGED: "The source video has changed since this workout was imported.",
+  INVALID_MARKER_TIME: "Exercise marker must be within the source video.",
   NO_VIDEO_FRAMES: "We could not find workout frames in this video.",
   GROQ_FAILED: "Audio transcription is temporarily unavailable. Please try again.",
   GEMINI_FAILED: "Workout analysis is temporarily unavailable. Please try again.",
