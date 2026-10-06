@@ -18,6 +18,7 @@ export function toErrorMessage(error: unknown) {
 
 const friendlyFailureMessages: Record<string, string> = {
   DAILY_LIMIT_REACHED: "Daily import limit reached.",
+  MONTHLY_LIMIT_REACHED: "Monthly import limit reached.",
   DOWNLOADER_NOT_READY: "We could not read this link yet. Please try again in a moment.",
   VIDEO_URL_MISSING: "We could not find a playable video for this link.",
   RAPIDAPI_FAILED: "The video downloader is temporarily unavailable. Please try again.",

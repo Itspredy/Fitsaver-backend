@@ -5,6 +5,7 @@ import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { getImportQueue } from "../queues/import-queue.js";
 import { identifyLink } from "../services/link-identification.js";
+import { importUsageKeys, releaseImportUsage, reserveImportUsage } from "../services/import-usage.js";
 import { acceptRoutineSchema } from "../schemas/routine.js";
 import { AppError } from "../utils/errors.js";
 import { resolveUser } from "../utils/identity.js";
@@ -23,14 +24,15 @@ export async function registerImportRoutes(app: FastifyInstance) {
     if (!link.canImport) throw new AppError(link.message, 422, link.status === "COMING_SOON" ? "PLATFORM_COMING_SOON" : "PLATFORM_UNSUPPORTED");
     const existing = await prisma.importJob.findUnique({ where: { userId_clientRequestId: { userId: user.id, clientRequestId: input.clientRequestId } } });
     if (existing) return reply.code(202).send({ importId: existing.id, status: existing.status });
-    const dateKey = new Date().toISOString().slice(0, 10);
+    const usageKeys = importUsageKeys(new Date());
     let job;
     try {
       job = await prisma.$transaction(async tx => {
-        const usage = await tx.usageLimit.upsert({ where: { userId_dateKey: { userId: user.id, dateKey } }, update: {}, create: { userId: user.id, dateKey } });
-        if (usage.importsCount >= config.DAILY_IMPORT_LIMIT) throw new AppError("Daily import limit reached. Try again tomorrow.", 429, "DAILY_LIMIT_REACHED");
+        await reserveImportUsage(tx, user.id, usageKeys, {
+          daily: config.DAILY_IMPORT_LIMIT,
+          monthly: config.MONTHLY_IMPORT_LIMIT
+        });
         const created = await tx.importJob.create({ data: { ...input, sourceUrl: link.normalizedUrl, userId: user.id, status: "QUEUED", stage: "CREATED" } });
-        await tx.usageLimit.update({ where: { id: usage.id }, data: { importsCount: { increment: 1 } } });
         return created;
       }, { isolationLevel: "Serializable" });
     } catch (error) {
@@ -44,10 +46,10 @@ export async function registerImportRoutes(app: FastifyInstance) {
     try {
       await getImportQueue().add("process-import", { importJobId: job.id }, { jobId: job.id });
     } catch {
-      await prisma.$transaction([
-        prisma.importJob.update({ where: { id: job.id }, data: { status: "FAILED", stage: "ERROR", errorCode: "QUEUE_UNAVAILABLE", errorMessage: "We could not start this import. Please try again." } }),
-        prisma.usageLimit.update({ where: { userId_dateKey: { userId: user.id, dateKey } }, data: { importsCount: { decrement: 1 } } })
-      ]);
+      await prisma.$transaction(async tx => {
+        await tx.importJob.update({ where: { id: job.id }, data: { status: "FAILED", stage: "ERROR", errorCode: "QUEUE_UNAVAILABLE", errorMessage: "We could not start this import. Please try again." } });
+        await releaseImportUsage(tx, user.id, usageKeys);
+      });
       // Return the durable job so the client can recover even after a timeout.
     }
     return reply.code(202).send({ importId: job.id, status: job.status });

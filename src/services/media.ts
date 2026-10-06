@@ -117,50 +117,12 @@ export async function extractAudioIfPresent(videoPath: string, outputPath: strin
 }
 
 export async function extractSelectedFrames(videoPath: string, frameDir: string) {
-  const scenePattern = join(frameDir, "scene-%03d.jpg");
+  await runCommand("ffmpeg", frameExtractionArgs(videoPath, frameDir, config.FRAME_SAMPLE_SECONDS));
 
-  await runCommand("ffmpeg", [
-    "-y",
-    "-i",
-    videoPath,
-    "-vf",
-    "select=gt(scene\\,0.30),scale=640:-1",
-    "-fps_mode",
-    "vfr",
-    scenePattern
-  ]).catch(async () => {
-    await runCommand("ffmpeg", [
-      "-y",
-      "-i",
-      videoPath,
-      "-vf",
-      "fps=1/3,scale=640:-1",
-      join(frameDir, "frame-%03d.jpg")
-    ]);
-  });
-
-  let files = (await readdir(frameDir))
-    .filter((name) => name.endsWith(".jpg"))
+  const files = (await readdir(frameDir))
+    .filter((name) => /^frame-\d+\.jpg$/.test(name))
     .sort()
-    .slice(0, config.MAX_SELECTED_FRAMES)
     .map((name) => join(frameDir, name));
-
-  if (files.length === 0) {
-    await runCommand("ffmpeg", [
-      "-y",
-      "-i",
-      videoPath,
-      "-vf",
-      "fps=1/3,scale=640:-1",
-      join(frameDir, "frame-%03d.jpg")
-    ]);
-
-    files = (await readdir(frameDir))
-      .filter((name) => name.endsWith(".jpg"))
-      .sort()
-      .slice(0, config.MAX_SELECTED_FRAMES)
-      .map((name) => join(frameDir, name));
-  }
 
   const compressed = await Promise.all(
     files.map(async (file, index) => {
@@ -171,4 +133,15 @@ export async function extractSelectedFrames(videoPath: string, frameDir: string)
   );
 
   return compressed;
+}
+
+export function frameExtractionArgs(videoPath: string, frameDir: string, sampleSeconds: number) {
+  return [
+    "-y",
+    "-i",
+    videoPath,
+    "-vf",
+    `fps=1/${sampleSeconds},scale=640:-1`,
+    join(frameDir, "frame-%03d.jpg")
+  ];
 }

@@ -12,7 +12,7 @@ Railway-ready TypeScript backend that converts a social workout video URL into a
 6. FFmpeg extracts audio when an audio stream exists. Groq Whisper transcribes it only when a key is configured.
 7. If the local parser cannot form a draft from caption plus transcript, Gemini receives the title, caption, and transcript as text-only context.
 8. If text-only Gemini can form a routine, processing stops there and frames are skipped.
-9. If text-only Gemini says the text has no workout content, FFmpeg detects visual scene changes and extracts at most 20 compressed frames.
+9. If text-only Gemini says the text has no workout content, FFmpeg samples a frame every three seconds across the full video and Sharp compresses the frames.
 10. Gemini receives those frames plus text context and returns structured workout JSON.
 11. The app polls `GET /imports/:id`, lets the user edit the draft, then calls `POST /imports/:id/accept`.
 12. The worker deletes video, audio, and frames after both success and failure. Raw media is never stored in Postgres.
@@ -104,9 +104,10 @@ Optional controls are documented in `.env.example`. No bucket, volume, or object
 ## Current guardrails
 
 - 10 imports per device/user per UTC day by default
+- 100 imports per device/user per UTC calendar month by default
 - 100 MB maximum downloaded video
 - 90-second maximum video duration
-- 20 selected Gemini frames maximum
+- full-video frame sampling every three seconds (up to about 30 frames at the 90-second limit)
 - three BullMQ attempts with exponential backoff
 - three RapidAPI attempts when the provider returns a transient `Not found data` response
 - downloader media selection prefers 720p, then 480p, then 360p

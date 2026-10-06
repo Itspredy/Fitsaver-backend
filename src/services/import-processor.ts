@@ -136,15 +136,10 @@ export async function processImport(importJobId: string) {
 
     await prisma.importJob.update({
       where: { id: importJobId },
-      data: { stage: "SCENE_DETECT" }
+      data: { stage: "FRAME_ANALYSIS" }
     });
 
     const frames = await extractSelectedFrames(videoPath, frameDir);
-
-    await prisma.importJob.update({
-      where: { id: importJobId },
-      data: { stage: "FRAME_ANALYSIS" }
-    });
 
     const visualDraft = await analyzeFramesWithGemini({
       caption: download.caption,
