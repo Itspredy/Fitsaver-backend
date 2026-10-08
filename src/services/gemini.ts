@@ -6,7 +6,7 @@ import { routineDraftSchema, type RoutineDraft } from "../schemas/routine.js";
 import { AppError } from "../utils/errors.js";
 import type { SampledFrame } from "./media.js";
 
-const GEMINI_MAX_ATTEMPTS = 3;
+const GEMINI_MAX_ATTEMPTS = 2;
 const GEMINI_RETRY_DELAYS_MS = [750, 2_000];
 const GEMINI_ERROR_BODY_LIMIT = 2_000;
 
@@ -56,10 +56,35 @@ function extractJson(text: string) {
   return text;
 }
 
-async function callGeminiJson(input: {
+type GeminiInput = {
   parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>;
   responseJsonSchema: unknown;
-}) {
+};
+
+const temporaryGeminiCodes = new Set([
+  "GEMINI_OVERLOADED", "GEMINI_SERVICE_UNAVAILABLE", "GEMINI_TIMEOUT", "GEMINI_CONNECTION_FAILED"
+]);
+
+async function callGeminiJson(input: GeminiInput) {
+  const models = [...new Set([config.GEMINI_MODEL, config.GEMINI_FALLBACK_MODEL])];
+  const failures: string[] = [];
+  for (const [index, model] of models.entries()) {
+    try {
+      return await callGeminiModel(input, model);
+    } catch (error) {
+      if (!(error instanceof AppError) || !temporaryGeminiCodes.has(error.code)) throw error;
+      failures.push(`${model}: ${error.publicSummary ?? error.message}`);
+      if (index === models.length - 1) {
+        throw new AppError("Gemini models unavailable", 503, "GEMINI_MODELS_UNAVAILABLE",
+          `Workout analysis could not finish. ${failures.join(" ")}`);
+      }
+      logger.warn({ model, fallbackModel: models[index + 1], reason: error.code }, "Switching Gemini model after temporary failures");
+    }
+  }
+  throw new AppError("No Gemini model configured", 500, "GEMINI_FAILED");
+}
+
+async function callGeminiModel(input: GeminiInput, model: string) {
   const requestBody = JSON.stringify({
     contents: [{ role: "user", parts: input.parts }],
     generationConfig: {
@@ -72,7 +97,7 @@ async function callGeminiJson(input: {
   for (let attempt = 1; attempt <= GEMINI_MAX_ATTEMPTS; attempt += 1) {
     try {
       response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${config.GEMINI_MODEL}:generateContent`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         {
           method: "POST",
           signal: AbortSignal.timeout(90_000),
@@ -85,7 +110,7 @@ async function callGeminiJson(input: {
       );
     } catch (error) {
       logger.warn({
-        model: config.GEMINI_MODEL,
+        model,
         attempt,
         errorMessage: error instanceof Error ? error.message : "Unknown network error"
       }, "Gemini request could not be completed");
@@ -105,20 +130,21 @@ async function callGeminiJson(input: {
 
     const upstreamBody = (await response.text().catch(() => "")).slice(0, GEMINI_ERROR_BODY_LIMIT);
     logger.error({
-      model: config.GEMINI_MODEL,
+      model,
       attempt,
       upstreamStatus: response.status,
       upstreamStatusText: response.statusText,
       upstreamBody
     }, "Gemini API rejected workout analysis");
 
-    const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
+    const failure = geminiResponseError(response.status, upstreamBody);
+    const retryable = temporaryGeminiCodes.has(failure.code);
     if (retryable && attempt < GEMINI_MAX_ATTEMPTS) {
       await delay(GEMINI_RETRY_DELAYS_MS[attempt - 1] ?? 2_000);
       continue;
     }
 
-    throw geminiResponseError(response.status, upstreamBody);
+    throw failure;
   }
 
   if (!response?.ok) {
@@ -145,6 +171,14 @@ async function callGeminiJson(input: {
 
 function geminiResponseError(status: number, body: string) {
   // Classify provider evidence; never return its raw payload or identifiers to clients.
+  if (/billing|payment|paid tier|credit balance/i.test(body)) {
+    return new AppError("Gemini billing restriction", 503, "GEMINI_BILLING_REQUIRED",
+      "Gemini reports a billing or payment restriction. The service owner needs to check Google AI billing before retrying.");
+  }
+  if (status === 408) {
+    return new AppError("Gemini request timed out", 503, "GEMINI_TIMEOUT",
+      "Gemini returned HTTP 408 after analysis request retries. Please try again shortly.");
+  }
   if (status === 503 && /high demand|overload|capacity/i.test(body)) {
     return new AppError("Gemini is experiencing high demand", 503, "GEMINI_OVERLOADED",
       "Video analysis could not finish because Gemini is experiencing high demand (HTTP 503). All analysis request retries were exhausted. Please try again shortly.");
@@ -152,11 +186,6 @@ function geminiResponseError(status: number, body: string) {
   if (status >= 500) {
     return new AppError("Gemini service failure", 503, "GEMINI_SERVICE_UNAVAILABLE",
       `Video analysis could not finish because Gemini returned a service error (HTTP ${status}) after retries. Please try again shortly.`);
-  }
-  const billing = /billing|payment|paid tier|credit balance/i.test(body);
-  if (billing) {
-    return new AppError("Gemini billing restriction", 503, "GEMINI_BILLING_REQUIRED",
-      "Gemini could not analyze this video because its response reports a billing or payment restriction. The service owner needs to check Google AI billing before retrying.");
   }
   if (status === 404) {
     return new AppError("Gemini model unavailable", 502, "GEMINI_MODEL_UNAVAILABLE",
@@ -172,7 +201,7 @@ function geminiResponseError(status: number, body: string) {
   }
   if (status === 429) {
     return new AppError("Workout analysis quota was reached.", 503, "GEMINI_QUOTA_EXCEEDED",
-      "Gemini's request or usage quota was exceeded. Analysis could not finish after retries. Try later; the service owner may need to check the project's quota. This response alone does not confirm a billing problem.");
+      "Gemini's request or usage quota was exceeded. Analysis stopped without further requests. Try later; the service owner may need to check the project's quota. This response alone does not confirm a billing problem.");
   }
   return new AppError("Workout analysis is temporarily unavailable. Please try again.", 502, "GEMINI_FAILED");
 }

@@ -97,7 +97,8 @@ REDIS_URL=${{Redis.REDIS_URL}}
 RAPIDAPI_KEY=...
 GROQ_API_KEY=...
 GEMINI_API_KEY=...
-GEMINI_MODEL=gemini-3.8-flash
+GEMINI_MODEL=gemini-3.7-flash
+GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite
 NODE_ENV=production
 ```
 
