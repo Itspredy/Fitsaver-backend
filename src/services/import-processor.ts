@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
 import { logger } from "../logger.js";
 import { routineDraftSchema, type RoutineDraft } from "../schemas/routine.js";
-import { toAppFailure } from "../utils/errors.js";
+import { AppError, toAppFailure } from "../utils/errors.js";
 import { cleanupTempDir, createJobTempDir } from "../utils/temp.js";
 import { tryBuildDraftFromText } from "./draft-builder.js";
 import { analyzeFramesWithGemini, analyzeTextWithGemini, suggestExerciseMarkers } from "./gemini.js";
@@ -109,8 +109,13 @@ export async function processImport(importJobId: string) {
 
     if (!draft) {
       await prisma.importJob.update({ where: { id: importJobId }, data: { stage: "TEXT_ANALYSIS" } });
-      draft = await analyzeTextWithGemini({ title: download.title, caption: download.caption, transcript });
-      source = "gemini_text";
+      try {
+        draft = await analyzeTextWithGemini({ title: download.title, caption: download.caption, transcript });
+        if (draft) source = "gemini_text";
+      } catch (error) {
+        if (!(error instanceof AppError) || !["GEMINI_FAILED", "GEMINI_EMPTY"].includes(error.code)) throw error;
+        logger.warn({ importJobId, err: error }, "Text analysis unavailable; continuing with video frames");
+      }
     }
 
     let frames;
@@ -129,7 +134,7 @@ export async function processImport(importJobId: string) {
         ...exercise, markerSeconds: markers[index] ?? null
       })) };
     } catch (error) {
-      logger.warn({ importJobId, error }, "Exercise milestone suggestions unavailable");
+      logger.warn({ importJobId, err: error }, "Exercise milestone suggestions unavailable");
     }
 
     await saveDraft(importJobId, routineDraftSchema.parse(draft), { source, transcript });

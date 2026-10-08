@@ -5,6 +5,7 @@ import { prisma } from "./db/prisma.js";
 import { logger } from "./logger.js";
 import { closeQueueConnections, getRedisConnection, type ImportJobPayload } from "./queues/import-queue.js";
 import { processImport } from "./services/import-processor.js";
+import { toErrorMessage } from "./utils/errors.js";
 
 if (config.SENTRY_DSN) {
   Sentry.init({ dsn: config.SENTRY_DSN, environment: config.NODE_ENV });
@@ -27,7 +28,7 @@ worker.on("completed", (job) => {
 });
 
 worker.on("failed", (job, error) => {
-  logger.error({ jobId: job?.id, error }, "Import job failed");
+  logger.error({ jobId: job?.id, err: error, errorMessage: toErrorMessage(error) }, "Import job failed");
   if (config.SENTRY_DSN) {
     Sentry.captureException(error);
   }

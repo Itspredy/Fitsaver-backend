@@ -55,32 +55,39 @@ async function callGeminiJson(input: {
   parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>;
   responseJsonSchema: unknown;
 }) {
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${config.GEMINI_MODEL}:generateContent?key=${config.GEMINI_API_KEY}`,
-    {
-      method: "POST",
-      signal: AbortSignal.timeout(90_000),
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: "user",
-            parts: input.parts
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${config.GEMINI_MODEL}:generateContent?key=${config.GEMINI_API_KEY}`,
+      {
+        method: "POST",
+        signal: AbortSignal.timeout(90_000),
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: "user",
+              parts: input.parts
+            }
+          ],
+          generationConfig: {
+            responseMimeType: "application/json",
+            responseJsonSchema: input.responseJsonSchema
           }
-        ],
-        generationConfig: {
-          responseMimeType: "application/json",
-          responseJsonSchema: input.responseJsonSchema
-        }
-      })
-    }
-  );
+        })
+      }
+    );
+  } catch {
+    throw new AppError("Workout analysis is temporarily unavailable. Please try again.", 502, "GEMINI_FAILED");
+  }
 
   if (!response.ok) {
     throw new AppError("Workout analysis is temporarily unavailable. Please try again.", 502, "GEMINI_FAILED");
   }
 
-  const json = (await response.json()) as {
+  const json = (await response.json().catch(() => {
+    throw new AppError("Workout analysis did not return a usable routine.", 502, "GEMINI_EMPTY");
+  })) as {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
   };
   const text = json.candidates?.[0]?.content?.parts?.find((part) => part.text)?.text;
@@ -89,7 +96,11 @@ async function callGeminiJson(input: {
     throw new AppError("Workout analysis did not return a usable routine.", 502, "GEMINI_EMPTY");
   }
 
-  return JSON.parse(extractJson(text)) as unknown;
+  try {
+    return JSON.parse(extractJson(text)) as unknown;
+  } catch {
+    throw new AppError("Workout analysis did not return a usable routine.", 502, "GEMINI_EMPTY");
+  }
 }
 
 export async function analyzeTextWithGemini(input: {
@@ -123,7 +134,7 @@ export async function analyzeTextWithGemini(input: {
       hasWorkoutContent: z.boolean(),
       draft: routineDraftSchema.nullable().optional()
     })
-    .parse(
+    .safeParse(
       await callGeminiJson({
         parts: [{ text: prompt }],
         responseJsonSchema: {
@@ -139,15 +150,15 @@ export async function analyzeTextWithGemini(input: {
       })
     );
 
-  if (!parsed.hasWorkoutContent) {
+  if (!parsed.success || !parsed.data.hasWorkoutContent) {
     return null;
   }
 
-  if (!parsed.draft) {
+  if (!parsed.data.draft) {
     throw new AppError("Workout analysis did not return a usable routine.", 502, "GEMINI_EMPTY");
   }
 
-  return parsed.draft;
+  return parsed.data.draft;
 }
 
 export async function analyzeFramesWithGemini(input: {
@@ -175,12 +186,16 @@ export async function analyzeFramesWithGemini(input: {
     `Transcript: ${input.transcript ?? ""}`
   ].join("\n\n");
 
-  return routineDraftSchema.parse(
+  const parsed = routineDraftSchema.safeParse(
     await callGeminiJson({
       parts: [{ text: prompt }, ...imageParts],
       responseJsonSchema: routineDraftJsonSchema
     })
   );
+  if (!parsed.success) {
+    throw new AppError("Workout analysis did not return a usable routine.", 502, "GEMINI_EMPTY");
+  }
+  return parsed.data;
 }
 
 async function frameParts(frames: SampledFrame[]) {
