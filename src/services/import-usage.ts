@@ -3,6 +3,19 @@ import { AppError } from "../utils/errors.js";
 
 type UsageClient = Pick<Prisma.TransactionClient, "usageLimit">;
 
+export async function assertImportUsageAvailable(
+  db: UsageClient, userId: string, keys: ReturnType<typeof importUsageKeys>,
+  limits: { daily: number; monthly: number }
+) {
+  const rows = await db.usageLimit.findMany({ where: { userId, dateKey: { in: [keys.daily, keys.monthly] } } });
+  if ((rows.find(row => row.dateKey === keys.daily)?.importsCount ?? 0) >= limits.daily) {
+    throw new AppError("Daily import limit reached. Try again tomorrow.", 429, "DAILY_LIMIT_REACHED");
+  }
+  if ((rows.find(row => row.dateKey === keys.monthly)?.importsCount ?? 0) >= limits.monthly) {
+    throw new AppError("Monthly import limit reached. Try again next month.", 429, "MONTHLY_LIMIT_REACHED");
+  }
+}
+
 export function importUsageKeys(now: Date) {
   const daily = now.toISOString().slice(0, 10);
   return { daily, monthly: daily.slice(0, 7) };

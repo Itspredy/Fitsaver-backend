@@ -3,7 +3,7 @@ import { identifyLinkSupport, type LinkSupport } from "../utils/link-support.js"
 
 export async function identifyLink(sourceUrl: string): Promise<LinkSupport> {
   const result = identifyLinkSupport(sourceUrl);
-  if (!result.normalizedUrl.startsWith("https://")) return result;
+  if (!result.canImport) return result;
   const persistedResult = { ...result, sourceId: result.sourceId ?? null };
 
   await prisma.linkIdentification.upsert({
