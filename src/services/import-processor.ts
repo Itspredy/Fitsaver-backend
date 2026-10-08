@@ -113,7 +113,13 @@ export async function processImport(importJobId: string) {
         draft = await analyzeTextWithGemini({ title: download.title, caption: download.caption, transcript });
         if (draft) source = "gemini_text";
       } catch (error) {
-        if (!(error instanceof AppError) || !["GEMINI_FAILED", "GEMINI_EMPTY"].includes(error.code)) throw error;
+        if (!(error instanceof AppError) || ![
+          "GEMINI_FAILED",
+          "GEMINI_EMPTY",
+          "GEMINI_REQUEST_REJECTED",
+          "GEMINI_AUTH_FAILED",
+          "GEMINI_QUOTA_EXCEEDED"
+        ].includes(error.code)) throw error;
         logger.warn({ importJobId, err: error }, "Text analysis unavailable; continuing with video frames");
       }
     }
