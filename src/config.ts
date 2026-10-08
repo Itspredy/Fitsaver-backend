@@ -12,6 +12,7 @@ export const envSchema = z.object({
   GROQ_API_KEY: z.string().optional(),
   GROQ_TRANSCRIPTION_MODEL: z.string().default("whisper-large-v3-turbo"),
   GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().default("gemini-3.8-flash"),
   SENTRY_DSN: z.string().optional(),
   // Operational transfer guard, separate from the 10/day and 100/month import quotas.
   MAX_MEDIA_TRANSFER_BYTES: z.coerce.number().int().positive().default(536_870_912),

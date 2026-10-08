@@ -1,11 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { config } from "../config.js";
+import { logger } from "../logger.js";
 import { routineDraftSchema, type RoutineDraft } from "../schemas/routine.js";
 import { AppError } from "../utils/errors.js";
 import type { SampledFrame } from "./media.js";
 
-const GEMINI_MODEL = "gemini-3.8-flash";
+const GEMINI_MAX_ATTEMPTS = 3;
+const GEMINI_RETRY_DELAYS_MS = [750, 2_000];
+const GEMINI_ERROR_BODY_LIMIT = 2_000;
 
 const exerciseJsonSchema = {
   type: "object",
@@ -57,33 +60,64 @@ async function callGeminiJson(input: {
   parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>;
   responseJsonSchema: unknown;
 }) {
-  let response: Response;
-  try {
-    response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${config.GEMINI_API_KEY}`,
-      {
-        method: "POST",
-        signal: AbortSignal.timeout(90_000),
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: "user",
-              parts: input.parts
-            }
-          ],
-          generationConfig: {
-            responseMimeType: "application/json",
-            responseJsonSchema: input.responseJsonSchema
-          }
-        })
+  const requestBody = JSON.stringify({
+    contents: [{ role: "user", parts: input.parts }],
+    generationConfig: {
+      responseMimeType: "application/json",
+      responseJsonSchema: input.responseJsonSchema
+    }
+  });
+
+  let response: Response | undefined;
+  for (let attempt = 1; attempt <= GEMINI_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${config.GEMINI_MODEL}:generateContent`,
+        {
+          method: "POST",
+          signal: AbortSignal.timeout(90_000),
+          headers: {
+            "content-type": "application/json",
+            "x-goog-api-key": config.GEMINI_API_KEY ?? ""
+          },
+          body: requestBody
+        }
+      );
+    } catch (error) {
+      logger.warn({
+        model: config.GEMINI_MODEL,
+        attempt,
+        errorMessage: error instanceof Error ? error.message : "Unknown network error"
+      }, "Gemini request could not be completed");
+
+      if (attempt < GEMINI_MAX_ATTEMPTS) {
+        await delay(GEMINI_RETRY_DELAYS_MS[attempt - 1] ?? 2_000);
+        continue;
       }
-    );
-  } catch {
-    throw new AppError("Workout analysis is temporarily unavailable. Please try again.", 502, "GEMINI_FAILED");
+      throw new AppError("Workout analysis is temporarily unavailable. Please try again.", 502, "GEMINI_FAILED");
+    }
+
+    if (response.ok) break;
+
+    const upstreamBody = (await response.text().catch(() => "")).slice(0, GEMINI_ERROR_BODY_LIMIT);
+    logger.error({
+      model: config.GEMINI_MODEL,
+      attempt,
+      upstreamStatus: response.status,
+      upstreamStatusText: response.statusText,
+      upstreamBody
+    }, "Gemini API rejected workout analysis");
+
+    const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
+    if (retryable && attempt < GEMINI_MAX_ATTEMPTS) {
+      await delay(GEMINI_RETRY_DELAYS_MS[attempt - 1] ?? 2_000);
+      continue;
+    }
+
+    throw geminiResponseError(response.status, upstreamBody);
   }
 
-  if (!response.ok) {
+  if (!response?.ok) {
     throw new AppError("Workout analysis is temporarily unavailable. Please try again.", 502, "GEMINI_FAILED");
   }
 
@@ -103,6 +137,36 @@ async function callGeminiJson(input: {
   } catch {
     throw new AppError("Workout analysis did not return a usable routine.", 502, "GEMINI_EMPTY");
   }
+}
+
+function geminiResponseError(status: number, body: string) {
+  // Classify provider evidence; never return its raw payload or identifiers to clients.
+  const billing = /billing|payment|paid tier|credit balance/i.test(body);
+  if (billing) {
+    return new AppError("Gemini billing restriction", 503, "GEMINI_BILLING_REQUIRED",
+      "Gemini could not analyze this video because its response reports a billing or payment restriction. The service owner needs to check Google AI billing before retrying.");
+  }
+  if (status === 404) {
+    return new AppError("Gemini model unavailable", 502, "GEMINI_MODEL_UNAVAILABLE",
+      "Gemini could not analyze this video because the configured model was not found or is unavailable to this API key. The service owner needs to check the model configuration.");
+  }
+  if (status === 400) {
+    return new AppError("Workout analysis request was rejected.", 502, "GEMINI_REQUEST_REJECTED",
+      "Gemini rejected the analysis request as invalid. The service owner needs to check the request format and analysis configuration; retrying this video alone may not help.");
+  }
+  if (status === 401 || status === 403) {
+    return new AppError("Workout analysis credentials were rejected.", 502, "GEMINI_AUTH_FAILED",
+      "Gemini rejected access to workout analysis. The service owner needs to check the API key, its permissions, and project access before retrying.");
+  }
+  if (status === 429) {
+    return new AppError("Workout analysis quota was reached.", 503, "GEMINI_QUOTA_EXCEEDED",
+      "Gemini's request or usage quota was exceeded. Analysis could not finish after retries. Try later; the service owner may need to check the project's quota. This response alone does not confirm a billing problem.");
+  }
+  return new AppError("Workout analysis is temporarily unavailable. Please try again.", 502, "GEMINI_FAILED");
+}
+
+function delay(milliseconds: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 }
 
 export async function analyzeTextWithGemini(input: {

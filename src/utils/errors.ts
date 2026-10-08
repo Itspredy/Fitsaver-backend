@@ -2,7 +2,8 @@ export class AppError extends Error {
   constructor(
     message: string,
     public readonly statusCode = 500,
-    public readonly code = "INTERNAL_ERROR"
+    public readonly code = "INTERNAL_ERROR",
+    public readonly publicSummary?: string
   ) {
     super(message);
   }
@@ -33,6 +34,9 @@ const friendlyFailureMessages: Record<string, string> = {
   GROQ_FAILED: "Audio transcription is temporarily unavailable. Please try again.",
   GEMINI_FAILED: "Workout analysis is temporarily unavailable. Please try again.",
   GEMINI_EMPTY: "Workout analysis did not return a usable routine.",
+  GEMINI_REQUEST_REJECTED: "Workout analysis request was rejected.",
+  GEMINI_AUTH_FAILED: "Workout analysis credentials were rejected.",
+  GEMINI_QUOTA_EXCEEDED: "Workout analysis quota or billing limit was reached.",
   MEDIA_COMMAND_FAILED: "We could not process this video.",
   MISSING_RAPIDAPI_KEY: "Downloader configuration is missing.",
   MISSING_GEMINI_API_KEY: "Workout analysis configuration is missing."
@@ -42,7 +46,7 @@ export function toAppFailure(error: unknown) {
   if (error instanceof AppError) {
     return {
       code: error.code,
-      message: friendlyFailureMessages[error.code] ?? error.message
+      message: error.publicSummary ?? friendlyFailureMessages[error.code] ?? error.message
     };
   }
 

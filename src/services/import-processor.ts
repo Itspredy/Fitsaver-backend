@@ -50,6 +50,7 @@ async function saveDraft(importJobId: string, draft: RoutineDraft, rawAiJson: un
 
 export async function processImport(importJobId: string) {
   let tempDir: string | undefined;
+  let failedStep = "video import";
 
   try {
     await prisma.importJob.update({
@@ -96,6 +97,7 @@ export async function processImport(importJobId: string) {
     });
 
     if (!draft) {
+      failedStep = "audio extraction and transcription";
       await prisma.importJob.update({ where: { id: importJobId }, data: { stage: "AUDIO_EXTRACT" } });
       const hasAudio = await extractAudioIfPresent(videoPath, audioPath);
       await prisma.importJob.update({ where: { id: importJobId }, data: { stage: "TRANSCRIBING" } });
@@ -108,18 +110,26 @@ export async function processImport(importJobId: string) {
     }
 
     if (!draft) {
+      failedStep = "Gemini text analysis";
       await prisma.importJob.update({ where: { id: importJobId }, data: { stage: "TEXT_ANALYSIS" } });
       try {
         draft = await analyzeTextWithGemini({ title: download.title, caption: download.caption, transcript });
         if (draft) source = "gemini_text";
       } catch (error) {
-        if (!(error instanceof AppError) || !["GEMINI_FAILED", "GEMINI_EMPTY"].includes(error.code)) throw error;
+        if (!(error instanceof AppError) || ![
+          "GEMINI_FAILED",
+          "GEMINI_EMPTY",
+          "GEMINI_REQUEST_REJECTED",
+          "GEMINI_AUTH_FAILED",
+          "GEMINI_QUOTA_EXCEEDED"
+        ].includes(error.code)) throw error;
         logger.warn({ importJobId, err: error }, "Text analysis unavailable; continuing with video frames");
       }
     }
 
     let frames;
     if (!draft) {
+      failedStep = "Gemini video frame analysis";
       await prisma.importJob.update({ where: { id: importJobId }, data: { stage: "FRAME_ANALYSIS" } });
       frames = await extractSelectedFrames(videoPath, frameDir);
       draft = await analyzeFramesWithGemini({ caption: download.caption, transcript, frames });
@@ -146,7 +156,7 @@ export async function processImport(importJobId: string) {
         status: "FAILED",
         stage: "ERROR",
         errorCode: failure.code,
-        errorMessage: failure.message
+        errorMessage: `${failedStep} failed. ${failure.message}`
       }
     }).catch(() => undefined);
     throw error;
