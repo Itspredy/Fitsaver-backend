@@ -118,6 +118,10 @@ export async function processImport(importJobId: string) {
       } catch (error) {
         if (!(error instanceof AppError) || ![
           "GEMINI_FAILED",
+          "GEMINI_OVERLOADED",
+          "GEMINI_SERVICE_UNAVAILABLE",
+          "GEMINI_TIMEOUT",
+          "GEMINI_CONNECTION_FAILED",
           "GEMINI_EMPTY",
           "GEMINI_REQUEST_REJECTED",
           "GEMINI_AUTH_FAILED",

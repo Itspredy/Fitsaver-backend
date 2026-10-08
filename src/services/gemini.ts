@@ -94,7 +94,11 @@ async function callGeminiJson(input: {
         await delay(GEMINI_RETRY_DELAYS_MS[attempt - 1] ?? 2_000);
         continue;
       }
-      throw new AppError("Workout analysis is temporarily unavailable. Please try again.", 502, "GEMINI_FAILED");
+      const timedOut = error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name);
+      throw new AppError("Gemini connection failed", 502, timedOut ? "GEMINI_TIMEOUT" : "GEMINI_CONNECTION_FAILED",
+        timedOut
+          ? "Gemini did not respond within the analysis time limit after retries. Please try again shortly."
+          : "The backend could not complete its connection to Gemini after retries. Video analysis could not finish. Please try again shortly.");
     }
 
     if (response.ok) break;
@@ -141,6 +145,14 @@ async function callGeminiJson(input: {
 
 function geminiResponseError(status: number, body: string) {
   // Classify provider evidence; never return its raw payload or identifiers to clients.
+  if (status === 503 && /high demand|overload|capacity/i.test(body)) {
+    return new AppError("Gemini is experiencing high demand", 503, "GEMINI_OVERLOADED",
+      "Video analysis could not finish because Gemini is experiencing high demand (HTTP 503). All analysis request retries were exhausted. Please try again shortly.");
+  }
+  if (status >= 500) {
+    return new AppError("Gemini service failure", 503, "GEMINI_SERVICE_UNAVAILABLE",
+      `Video analysis could not finish because Gemini returned a service error (HTTP ${status}) after retries. Please try again shortly.`);
+  }
   const billing = /billing|payment|paid tier|credit balance/i.test(body);
   if (billing) {
     return new AppError("Gemini billing restriction", 503, "GEMINI_BILLING_REQUIRED",
