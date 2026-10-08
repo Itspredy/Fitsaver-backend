@@ -35,3 +35,29 @@ test("retries RapidAPI when the provider returns Not found data", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("metadata deadline aborts a hanging provider and does not retry", async () => {
+  const originalFetch = globalThis.fetch;
+  let signal: AbortSignal | undefined;
+  let calls = 0;
+  globalThis.fetch = (async (_url, options) => {
+    calls++;
+    signal = options?.signal as AbortSignal;
+    return new Promise<Response>(() => {});
+  }) as typeof fetch;
+  try {
+    await assert.rejects(fetchSocialDownload("https://www.instagram.com/reel/example", 20), { code: "VIDEO_METADATA_TIMEOUT", statusCode: 504 });
+    assert.equal(signal?.aborted, true);
+    assert.equal(calls, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("metadata deadline includes retry backoff", async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async () => { calls++; return Response.json({ message: "Not found data" }); }) as typeof fetch;
+  try {
+    await assert.rejects(fetchSocialDownload("https://www.instagram.com/reel/example", 20), { code: "VIDEO_METADATA_TIMEOUT" });
+    assert.equal(calls, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});

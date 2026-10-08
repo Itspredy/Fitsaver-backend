@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AppError } from "../utils/errors.js";
+import { parseDurationSeconds } from "./video-duration.js";
 
 const rapidMediaSchema = z.object({
   url: z.string().url(),
@@ -15,7 +16,7 @@ const rapidResponseSchema = z
     author: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
     title: z.string().optional(),
     thumbnail: z.string().url().optional(),
-    duration: z.union([z.number(), z.string()]).optional(),
+    duration: z.unknown().optional(),
     medias: z.array(rapidMediaSchema).optional()
   })
   .passthrough();
@@ -100,12 +101,7 @@ export function normalizeSocialDownload(raw: unknown): DownloadResult {
     throw new AppError("We could not find a playable video for this link.", 422, "VIDEO_URL_MISSING");
   }
 
-  const parsedDuration =
-    typeof parsed.duration === "number"
-      ? parsed.duration
-      : typeof parsed.duration === "string"
-        ? Number.parseFloat(parsed.duration)
-        : undefined;
+  const parsedDuration = parseDurationSeconds(parsed.duration);
 
   return {
     sourcePlatform: parsed.source,
@@ -113,7 +109,7 @@ export function normalizeSocialDownload(raw: unknown): DownloadResult {
     caption: parsed.title,
     author: getAuthorName(parsed.author),
     thumbnailUrl: parsed.thumbnail,
-    durationSeconds: Number.isFinite(parsedDuration) ? parsedDuration : undefined,
+    durationSeconds: parsedDuration,
     videoUrl: video.url,
     raw
   };

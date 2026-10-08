@@ -5,26 +5,40 @@ import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { getImportQueue } from "../queues/import-queue.js";
 import { identifyLink } from "../services/link-identification.js";
-import { importUsageKeys, releaseImportUsage, reserveImportUsage } from "../services/import-usage.js";
+import { assertImportUsageAvailable, importUsageKeys, releaseImportUsage, reserveImportUsage } from "../services/import-usage.js";
+import { fetchSocialDownload } from "../services/rapidapi.js";
+import { assertVideoDuration } from "../services/video-duration.js";
 import { acceptRoutineSchema } from "../schemas/routine.js";
 import { AppError } from "../utils/errors.js";
 import { resolveUser } from "../utils/identity.js";
 import { assertMarkerWithinVideo, draftExercises, retainSuggestedMarkers } from "../utils/markers.js";
 import { routineDto, routineInclude } from "../utils/routine-dto.js";
+import { identifyLinkSupport } from "../utils/link-support.js";
 
 const createImportSchema = z.object({
   sourceUrl: z.string().min(1).max(2_000),
   clientRequestId: z.string().uuid()
 });
 
-export async function registerImportRoutes(app: FastifyInstance) {
+type ImportDependencies = {
+  fetchMetadata?: typeof fetchSocialDownload;
+  enqueue?: (importJobId: string) => Promise<unknown>;
+};
+
+export async function registerImportRoutes(app: FastifyInstance, dependencies: ImportDependencies = {}) {
+  const fetchMetadata = dependencies.fetchMetadata ?? fetchSocialDownload;
+  const enqueue = dependencies.enqueue ?? ((id: string) => getImportQueue().add("process-import", { importJobId: id }, { jobId: id }));
   app.post("/imports", async (request, reply) => {
     const input = createImportSchema.parse(request.body);
+    const support = identifyLinkSupport(input.sourceUrl);
+    if (!support.canImport) throw new AppError(support.message, 422, support.status === "COMING_SOON" ? "PLATFORM_COMING_SOON" : "PLATFORM_UNSUPPORTED");
     const user = await resolveUser(request);
-    const link = await identifyLink(input.sourceUrl);
-    if (!link.canImport) throw new AppError(link.message, 422, link.status === "COMING_SOON" ? "PLATFORM_COMING_SOON" : "PLATFORM_UNSUPPORTED");
     const existing = await prisma.importJob.findUnique({ where: { userId_clientRequestId: { userId: user.id, clientRequestId: input.clientRequestId } } });
     if (existing) return reply.code(202).send({ importId: existing.id, status: existing.status });
+    const link = await identifyLink(input.sourceUrl);
+    await assertImportUsageAvailable(prisma, user.id, importUsageKeys(new Date()), { daily: config.DAILY_IMPORT_LIMIT, monthly: config.MONTHLY_IMPORT_LIMIT });
+    const metadata = await fetchMetadata(link.normalizedUrl);
+    assertVideoDuration(metadata.durationSeconds);
     const usageKeys = importUsageKeys(new Date());
     let job;
     try {
@@ -33,7 +47,12 @@ export async function registerImportRoutes(app: FastifyInstance) {
           daily: config.DAILY_IMPORT_LIMIT,
           monthly: config.MONTHLY_IMPORT_LIMIT
         });
-        const created = await tx.importJob.create({ data: { ...input, sourceUrl: link.normalizedUrl, userId: user.id, status: "QUEUED", stage: "CREATED" } });
+        const created = await tx.importJob.create({ data: {
+          ...input, sourceUrl: link.normalizedUrl, userId: user.id, status: "QUEUED", stage: "CREATED",
+          videoDurationSeconds: metadata.durationSeconds, rawDownloader: metadata.raw as Prisma.InputJsonValue,
+          sourcePlatform: metadata.sourcePlatform, sourceTitle: metadata.title, sourceCaption: metadata.caption,
+          sourceAuthor: metadata.author, sourceThumbUrl: metadata.thumbnailUrl
+        } });
         return created;
       }, { isolationLevel: "Serializable" });
     } catch (error) {
@@ -45,7 +64,7 @@ export async function registerImportRoutes(app: FastifyInstance) {
       throw error;
     }
     try {
-      await getImportQueue().add("process-import", { importJobId: job.id }, { jobId: job.id });
+      await enqueue(job.id);
     } catch {
       await prisma.$transaction(async tx => {
         await tx.importJob.update({ where: { id: job.id }, data: { status: "FAILED", stage: "ERROR", errorCode: "QUEUE_UNAVAILABLE", errorMessage: "We could not start this import. Please try again." } });

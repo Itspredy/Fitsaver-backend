@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import sharp from "sharp";
 import { config } from "../config.js";
 import { AppError } from "../utils/errors.js";
+import { assertVideoDuration } from "./video-duration.js";
 
 export type SampledFrame = { path: string; seconds: number };
 
@@ -49,7 +50,8 @@ export async function downloadVideoToFile(videoUrl: string, outputPath: string, 
   }
 
   if (!response.ok || !response.body) {
-    throw new AppError(`Video download failed with HTTP ${response.status}.`, 502, "VIDEO_DOWNLOAD_FAILED");
+    const code = [401, 403, 404, 410].includes(response.status) ? "VIDEO_URL_EXPIRED" : "VIDEO_DOWNLOAD_FAILED";
+    throw new AppError(`Video download failed with HTTP ${response.status}.`, 502, code);
   }
 
   const contentLength = response.headers.get("content-length");
@@ -96,13 +98,7 @@ export async function getVideoDurationSeconds(videoPath: string) {
   ]);
 
   const duration = Number.parseFloat(result.stdout.trim());
-  if (!Number.isFinite(duration) || duration <= 0) {
-    throw new AppError("Could not read video duration.", 422, "VIDEO_DURATION_UNKNOWN");
-  }
-
-  if (duration > config.MAX_VIDEO_SECONDS) {
-    throw new AppError("Video is longer than the V1 limit.", 422, "VIDEO_TOO_LONG");
-  }
+  assertVideoDuration(duration);
 
   return duration;
 }

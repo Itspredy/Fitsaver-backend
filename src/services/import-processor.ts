@@ -16,6 +16,8 @@ import {
   getVideoDurationSeconds
 } from "./media.js";
 import { fetchSocialDownload } from "./rapidapi.js";
+import { getVerifiedImportMetadata } from "./import-metadata.js";
+import { assertVideoDuration } from "./video-duration.js";
 
 async function saveDraft(importJobId: string, draft: RoutineDraft, rawAiJson: unknown) {
   await prisma.routineDraft.upsert({
@@ -59,7 +61,8 @@ export async function processImport(importJobId: string) {
     });
 
     const importJob = await prisma.importJob.findUniqueOrThrow({ where: { id: importJobId } });
-    const download = await fetchSocialDownload(importJob.sourceUrl);
+    failedStep = "video length check";
+    let download = await getVerifiedImportMetadata(importJob.sourceUrl, importJob.rawDownloader);
 
     await prisma.importJob.update({
       where: { id: importJobId },
@@ -70,7 +73,8 @@ export async function processImport(importJobId: string) {
         sourceAuthor: download.author,
         sourceThumbUrl: download.thumbnailUrl,
         rawDownloader: download.raw as Prisma.InputJsonValue,
-        stage: "DOWNLOADED"
+        videoDurationSeconds: download.durationSeconds,
+        stage: "CAPTION_CHECK"
       }
     });
 
@@ -89,7 +93,19 @@ export async function processImport(importJobId: string) {
     const frameDir = join(tempDir, "frames");
     await mkdir(frameDir, { recursive: true });
 
-    await downloadVideoToFile(download.videoUrl, videoPath);
+    failedStep = "video download";
+    await prisma.importJob.update({ where: { id: importJobId }, data: { stage: "DOWNLOADING" } });
+    try {
+      await downloadVideoToFile(download.videoUrl, videoPath);
+    } catch (error) {
+      if (!(error instanceof AppError) || error.code !== "VIDEO_URL_EXPIRED") throw error;
+      download = await fetchSocialDownload(importJob.sourceUrl);
+      assertVideoDuration(download.durationSeconds);
+      await prisma.importJob.update({ where: { id: importJobId }, data: {
+        rawDownloader: download.raw as Prisma.InputJsonValue, videoDurationSeconds: download.durationSeconds
+      } });
+      await downloadVideoToFile(download.videoUrl, videoPath);
+    }
     const durationSeconds = await getVideoDurationSeconds(videoPath);
     await prisma.importJob.update({
       where: { id: importJobId },
