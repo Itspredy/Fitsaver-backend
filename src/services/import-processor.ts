@@ -118,14 +118,12 @@ export async function processImport(importJobId: string) {
       } catch (error) {
         if (!(error instanceof AppError) || ![
           "GEMINI_FAILED",
+          "GEMINI_MODELS_UNAVAILABLE",
           "GEMINI_OVERLOADED",
           "GEMINI_SERVICE_UNAVAILABLE",
           "GEMINI_TIMEOUT",
           "GEMINI_CONNECTION_FAILED",
-          "GEMINI_EMPTY",
-          "GEMINI_REQUEST_REJECTED",
-          "GEMINI_AUTH_FAILED",
-          "GEMINI_QUOTA_EXCEEDED"
+          "GEMINI_EMPTY"
         ].includes(error.code)) throw error;
         logger.warn({ importJobId, err: error }, "Text analysis unavailable; continuing with video frames");
       }
