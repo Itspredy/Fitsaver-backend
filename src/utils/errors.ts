@@ -2,7 +2,8 @@ export class AppError extends Error {
   constructor(
     message: string,
     public readonly statusCode = 500,
-    public readonly code = "INTERNAL_ERROR"
+    public readonly code = "INTERNAL_ERROR",
+    public readonly publicSummary?: string
   ) {
     super(message);
   }
@@ -45,7 +46,7 @@ export function toAppFailure(error: unknown) {
   if (error instanceof AppError) {
     return {
       code: error.code,
-      message: friendlyFailureMessages[error.code] ?? error.message
+      message: error.publicSummary ?? friendlyFailureMessages[error.code] ?? error.message
     };
   }
 

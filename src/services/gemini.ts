@@ -114,7 +114,7 @@ async function callGeminiJson(input: {
       continue;
     }
 
-    throw geminiResponseError(response.status);
+    throw geminiResponseError(response.status, upstreamBody);
   }
 
   if (!response?.ok) {
@@ -139,15 +139,28 @@ async function callGeminiJson(input: {
   }
 }
 
-function geminiResponseError(status: number) {
+function geminiResponseError(status: number, body: string) {
+  // Classify provider evidence; never return its raw payload or identifiers to clients.
+  const billing = /billing|payment|paid tier|credit balance/i.test(body);
+  if (billing) {
+    return new AppError("Gemini billing restriction", 503, "GEMINI_BILLING_REQUIRED",
+      "Gemini could not analyze this video because its response reports a billing or payment restriction. The service owner needs to check Google AI billing before retrying.");
+  }
+  if (status === 404) {
+    return new AppError("Gemini model unavailable", 502, "GEMINI_MODEL_UNAVAILABLE",
+      "Gemini could not analyze this video because the configured model was not found or is unavailable to this API key. The service owner needs to check the model configuration.");
+  }
   if (status === 400) {
-    return new AppError("Workout analysis request was rejected.", 502, "GEMINI_REQUEST_REJECTED");
+    return new AppError("Workout analysis request was rejected.", 502, "GEMINI_REQUEST_REJECTED",
+      "Gemini rejected the analysis request as invalid. The service owner needs to check the request format and analysis configuration; retrying this video alone may not help.");
   }
   if (status === 401 || status === 403) {
-    return new AppError("Workout analysis credentials were rejected.", 502, "GEMINI_AUTH_FAILED");
+    return new AppError("Workout analysis credentials were rejected.", 502, "GEMINI_AUTH_FAILED",
+      "Gemini rejected access to workout analysis. The service owner needs to check the API key, its permissions, and project access before retrying.");
   }
   if (status === 429) {
-    return new AppError("Workout analysis quota or billing limit was reached.", 503, "GEMINI_QUOTA_EXCEEDED");
+    return new AppError("Workout analysis quota was reached.", 503, "GEMINI_QUOTA_EXCEEDED",
+      "Gemini's request or usage quota was exceeded. Analysis could not finish after retries. Try later; the service owner may need to check the project's quota. This response alone does not confirm a billing problem.");
   }
   return new AppError("Workout analysis is temporarily unavailable. Please try again.", 502, "GEMINI_FAILED");
 }
