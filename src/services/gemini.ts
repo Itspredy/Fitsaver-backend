@@ -5,6 +5,8 @@ import { routineDraftSchema, type RoutineDraft } from "../schemas/routine.js";
 import { AppError } from "../utils/errors.js";
 import type { SampledFrame } from "./media.js";
 
+const GEMINI_MODEL = "gemini-3.8-flash";
+
 const exerciseJsonSchema = {
   type: "object",
   properties: {
@@ -58,7 +60,7 @@ async function callGeminiJson(input: {
   let response: Response;
   try {
     response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${config.GEMINI_MODEL}:generateContent?key=${config.GEMINI_API_KEY}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${config.GEMINI_API_KEY}`,
       {
         method: "POST",
         signal: AbortSignal.timeout(90_000),
