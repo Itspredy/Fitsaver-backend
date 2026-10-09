@@ -40,7 +40,15 @@ test("marker edits must remain inside a known video", () => {
   assert.doesNotThrow(() => assertMarkerWithinVideo(0, 90));
   assert.doesNotThrow(() => assertMarkerWithinVideo(null, null));
   assert.throws(() => assertMarkerWithinVideo(91, 90), { code: "INVALID_MARKER_TIME" });
-  assert.throws(() => assertMarkerWithinVideo(1, null), { code: "INVALID_MARKER_TIME" });
+  assert.doesNotThrow(() => assertMarkerWithinVideo(1, null));
+  assert.throws(() => assertMarkerWithinVideo(-1, null), { code: "INVALID_MARKER_TIME" });
+  assert.throws(() => assertMarkerWithinVideo(NaN, null), { code: "INVALID_MARKER_TIME" });
+});
+
+test("unknown duration retains supported frame timestamps", () => {
+  assert.deepEqual(normalizeMarkerSuggestions({ markers: [
+    { exerciseIndex: 0, frameIndex: 3, confidence: 0.9 }
+  ] }, frames, 1, undefined), [9]);
 });
 
 test("stored draft JSON is parsed before marker matching", () => {

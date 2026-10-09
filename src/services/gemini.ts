@@ -326,7 +326,7 @@ export function normalizeMarkerSuggestions(
   response: unknown,
   frames: SampledFrame[],
   exerciseCount: number,
-  durationSeconds: number
+  durationSeconds: number | undefined
 ) {
   const { markers } = markerResponseSchema.parse(response);
   const result: Array<number | null> = Array.from({ length: exerciseCount }, () => null);
@@ -334,7 +334,7 @@ export function normalizeMarkerSuggestions(
     if (marker.exerciseIndex >= exerciseCount || marker.frameIndex === null || marker.confidence < 0.7) continue;
     const frame = frames[marker.frameIndex];
     if (!frame) continue;
-    const seconds = Math.min(frame.seconds, durationSeconds);
+    const seconds = durationSeconds === undefined ? frame.seconds : Math.min(frame.seconds, durationSeconds);
     const previous = result[marker.exerciseIndex];
     result[marker.exerciseIndex] = previous === null ? seconds : Math.min(previous, seconds);
   }
@@ -344,7 +344,7 @@ export function normalizeMarkerSuggestions(
 export async function suggestExerciseMarkers(input: {
   frames: SampledFrame[];
   exercises: Array<{ name: string }>;
-  durationSeconds: number;
+  durationSeconds: number | undefined;
 }) {
   if (!config.GEMINI_API_KEY) throw new AppError("GEMINI_API_KEY is not configured.", 500, "MISSING_GEMINI_API_KEY");
   if (input.frames.length === 0) return input.exercises.map(() => null);

@@ -7,7 +7,7 @@ Railway-ready TypeScript backend that converts a social workout video URL into a
 1. The iOS app sends `POST /imports` with a social URL and stable device ID.
 2. Fastify creates a Postgres import record and enqueues a BullMQ job in Redis.
 3. The worker asks Social Download All In One for metadata and a temporary media URL.
-4. Caption text is parsed first for exercise names, but every import still downloads its video to a unique temporary directory and validates its duration (90 seconds maximum).
+4. Caption text is parsed first for exercise names, but every import still downloads its video to a unique temporary directory. Confirmed durations over 90 seconds are rejected; unknown lengths continue, including when file probing fails. A known provider duration is retained if file probing cannot determine the length.
 5. If captions are insufficient, FFmpeg extracts audio and Groq transcribes it; text-only Gemini runs only when local text parsing still cannot form a draft.
 6. If text analysis cannot form a routine, FFmpeg samples frames every three seconds across the full video for Gemini's visual routine extraction.
 7. Every successful new import uses time-labelled frames to suggest the first identifiable video milestone for each exercise; uncertain milestones remain unset.
@@ -67,7 +67,7 @@ This machine may block npm lifecycle child processes with `spawn EPERM`. The pro
 
 `POST /imports` returns `importId` and `status`. A stable, random `X-Device-Id` of at least 16 characters is required. V1 device identity is a usage key, not strong user authentication; add Sign in with Apple or App Attest before exposing expensive imports at large scale. That later change does not affect the media worker.
 
-New import responses include `videoDurationSeconds`; review drafts and routine exercises include nullable `markerSeconds`. Routine responses also include `videoDurationSeconds`. Update one marker with `{ "markerSeconds": 12 }` or `{ "markerSeconds": null }`. `GET /routines/:id/video` returns video bytes only for a saved routine owned by the caller; it does not spend another import slot. Older routines without a validated duration do not receive automatic video backfill.
+New import responses include nullable `videoDurationSeconds`; review drafts and routine exercises include nullable `markerSeconds`. Routine responses also include `videoDurationSeconds`. Update one marker with `{ "markerSeconds": 12 }` or `{ "markerSeconds": null }`. `GET /routines/:id/video` returns video bytes only for a saved routine owned by the caller with a source URL, including when duration is unknown; it does not spend another import slot. Source lengths are compared only when both are known. Markers use sampled frame timestamps and are clamped only when duration is known.
 
 ## Railway deployment
 
@@ -109,7 +109,7 @@ NODE_ENV=production
 - 10 imports per device/user per UTC day by default
 - 100 imports per device/user per UTC calendar month by default
 - 512 MiB operational transfer guard by default (`MAX_MEDIA_TRANSFER_BYTES`), separate from the import-count quotas; the older `MAX_VIDEO_BYTES` setting no longer applies
-- 90-second maximum video duration
+- 90-second maximum confirmed video duration; unknown lengths do not block imports or delivery
 - full-video frame sampling every three seconds (up to about 30 frames at the 90-second limit)
 - three BullMQ attempts with exponential backoff
 - three RapidAPI attempts when the provider returns a transient `Not found data` response

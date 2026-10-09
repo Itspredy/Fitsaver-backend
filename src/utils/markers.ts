@@ -3,7 +3,8 @@ import { AppError } from "./errors.js";
 
 export function assertMarkerWithinVideo(markerSeconds: number | null | undefined, durationSeconds: number | null) {
   if (markerSeconds == null) return;
-  if (durationSeconds === null || markerSeconds > durationSeconds) {
+  if (!Number.isFinite(markerSeconds) || markerSeconds < 0
+    || (durationSeconds !== null && markerSeconds > durationSeconds)) {
     throw new AppError("Exercise marker must be within the source video.", 422, "INVALID_MARKER_TIME");
   }
 }
