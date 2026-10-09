@@ -8,11 +8,9 @@ export function parseDurationSeconds(value: unknown): number | undefined {
   return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
 }
 
-export function assertVideoDuration(seconds: number | undefined): asserts seconds is number {
-  if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) {
-    throw new AppError("We couldn’t verify this video’s length. Please try again or choose another video.", 422, "VIDEO_DURATION_UNKNOWN");
-  }
-  if (seconds > config.MAX_VIDEO_SECONDS) {
+export function assertVideoDuration(seconds: number | undefined): void {
+  const duration = parseDurationSeconds(seconds);
+  if (duration !== undefined && duration > config.MAX_VIDEO_SECONDS) {
     throw new AppError(`This video is over ${config.MAX_VIDEO_SECONDS} seconds. Support for longer videos is coming soon!`, 422, "VIDEO_TOO_LONG");
   }
 }

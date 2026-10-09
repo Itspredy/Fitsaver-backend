@@ -56,7 +56,7 @@ export async function registerRoutineRoutes(app: FastifyInstance) {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const routine = await prisma.routine.findFirst({ where: { id, userId: user.id }, select: { sourceUrl: true, videoDurationSeconds: true } });
     if (!routine) throw new AppError("Routine not found.", 404, "ROUTINE_NOT_FOUND");
-    if (!routine.sourceUrl || routine.videoDurationSeconds === null) {
+    if (!routine.sourceUrl) {
       throw new AppError("Offline video is unavailable for this workout.", 409, "VIDEO_UNAVAILABLE");
     }
     const tempDir = await createDownloadTempDir();
@@ -71,7 +71,8 @@ export async function registerRoutineRoutes(app: FastifyInstance) {
       const videoPath = join(tempDir, "source-video");
       const media = await downloadVideoToFile(download.videoUrl, videoPath, controller.signal);
       const deliveryDuration = await getVideoDurationSeconds(videoPath);
-      if (Math.abs(deliveryDuration - routine.videoDurationSeconds) > 2) {
+      if (deliveryDuration !== undefined && routine.videoDurationSeconds !== null
+        && Math.abs(deliveryDuration - routine.videoDurationSeconds) > 2) {
         throw new AppError("The source video has changed since this workout was imported.", 409, "VIDEO_CHANGED");
       }
       if (reply.raw.destroyed) throw new AppError("Video download was interrupted.", 499, "VIDEO_DELIVERY_ABORTED");

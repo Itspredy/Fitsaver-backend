@@ -73,7 +73,7 @@ export async function processImport(importJobId: string) {
         sourceAuthor: download.author,
         sourceThumbUrl: download.thumbnailUrl,
         rawDownloader: download.raw as Prisma.InputJsonValue,
-        videoDurationSeconds: download.durationSeconds,
+        videoDurationSeconds: download.durationSeconds ?? null,
         stage: "CAPTION_CHECK"
       }
     });
@@ -99,17 +99,18 @@ export async function processImport(importJobId: string) {
       await downloadVideoToFile(download.videoUrl, videoPath);
     } catch (error) {
       if (!(error instanceof AppError) || error.code !== "VIDEO_URL_EXPIRED") throw error;
-      download = await fetchSocialDownload(importJob.sourceUrl);
+      const refreshed = await fetchSocialDownload(importJob.sourceUrl);
+      download = { ...refreshed, durationSeconds: refreshed.durationSeconds ?? download.durationSeconds };
       assertVideoDuration(download.durationSeconds);
       await prisma.importJob.update({ where: { id: importJobId }, data: {
-        rawDownloader: download.raw as Prisma.InputJsonValue, videoDurationSeconds: download.durationSeconds
+        rawDownloader: download.raw as Prisma.InputJsonValue, videoDurationSeconds: download.durationSeconds ?? null
       } });
       await downloadVideoToFile(download.videoUrl, videoPath);
     }
-    const durationSeconds = await getVideoDurationSeconds(videoPath);
+    const durationSeconds = await getVideoDurationSeconds(videoPath) ?? download.durationSeconds;
     await prisma.importJob.update({
       where: { id: importJobId },
-      data: { videoDurationSeconds: durationSeconds, stage: "DOWNLOADED" }
+      data: { videoDurationSeconds: durationSeconds ?? null, stage: "DOWNLOADED" }
     });
 
     if (!draft) {

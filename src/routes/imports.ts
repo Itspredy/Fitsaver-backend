@@ -49,7 +49,7 @@ export async function registerImportRoutes(app: FastifyInstance, dependencies: I
         });
         const created = await tx.importJob.create({ data: {
           ...input, sourceUrl: link.normalizedUrl, userId: user.id, status: "QUEUED", stage: "CREATED",
-          videoDurationSeconds: metadata.durationSeconds, rawDownloader: metadata.raw as Prisma.InputJsonValue,
+          videoDurationSeconds: metadata.durationSeconds ?? null, rawDownloader: metadata.raw as Prisma.InputJsonValue,
           sourcePlatform: metadata.sourcePlatform, sourceTitle: metadata.title, sourceCaption: metadata.caption,
           sourceAuthor: metadata.author, sourceThumbUrl: metadata.thumbnailUrl
         } });

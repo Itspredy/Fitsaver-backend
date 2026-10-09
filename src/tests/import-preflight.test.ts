@@ -22,15 +22,16 @@ const request = (sourceUrl = "https://www.instagram.com/reel/example/") => ({
   payload: { sourceUrl, clientRequestId: "bd67bb7b-b7ec-428d-b93b-447c6fc585da" }
 });
 
-test("duration accepts seconds through 90 and rejects ambiguous metadata", () => {
+test("duration accepts seconds through 90 and allows unknown metadata", () => {
   for (const value of [0.5, 30, 90, "90", "24.5"]) assertVideoDuration(parseDurationSeconds(value));
   for (const value of [undefined, null, 0, -1, NaN, Infinity, "", "90s", "01:30", "9e1", {}, true]) {
-    assert.throws(() => assertVideoDuration(parseDurationSeconds(value)), { code: "VIDEO_DURATION_UNKNOWN" });
+    assert.equal(parseDurationSeconds(value), undefined);
+    assert.doesNotThrow(() => assertVideoDuration(parseDurationSeconds(value)));
   }
   assert.throws(() => assertVideoDuration(90.001), { code: "VIDEO_TOO_LONG", statusCode: 422 });
 });
 
-test("import preflight rejects without creating, reserving, downloading or queueing", async () => {
+test("import preflight rejects long videos and queues unknown durations without downloading", async () => {
   const app = Fastify();
   let metadataCalls = 0;
   let enqueueCalls = 0;
@@ -49,7 +50,7 @@ test("import preflight rejects without creating, reserving, downloading or queue
     return callback({
       usageLimit: { upsert: async () => ({ id: "usage", importsCount: 0 }), update: async () => ({}) },
       importJob: { create: async ({ data }: { data: Record<string, unknown> }) => {
-        assert.equal(data.videoDurationSeconds, 90);
+        assert.equal(data.videoDurationSeconds, duration ?? null);
         assert.deepEqual(data.rawDownloader, raw);
         return { id: "accepted", status: "QUEUED" };
       } }
@@ -76,11 +77,13 @@ test("import preflight rejects without creating, reserving, downloading or queue
     let response = await app.inject(request());
     assert.equal(response.statusCode, 422);
     assert.equal(response.json().code, "VIDEO_TOO_LONG");
-    duration = undefined;
-    response = await app.inject(request());
-    assert.equal(response.json().code, "VIDEO_DURATION_UNKNOWN");
     assert.equal(transactions, 0);
     assert.equal(enqueueCalls, 0);
+    duration = undefined;
+    response = await app.inject(request());
+    assert.equal(response.statusCode, 202);
+    assert.equal(transactions, 1);
+    assert.equal(enqueueCalls, 1);
     quotaFull = true;
     const beforeQuota = metadataCalls;
     response = await app.inject(request());
@@ -90,20 +93,21 @@ test("import preflight rejects without creating, reserving, downloading or queue
     duration = 90;
     response = await app.inject(request());
     assert.equal(response.statusCode, 202);
-    assert.equal(transactions, 1);
-    assert.equal(enqueueCalls, 1);
+    assert.equal(transactions, 2);
+    assert.equal(enqueueCalls, 2);
     existing = { id: "accepted", status: "QUEUED" };
     const beforeDuplicate = metadataCalls;
     response = await app.inject(request());
     assert.equal(response.statusCode, 202);
     assert.equal(metadataCalls, beforeDuplicate);
-    assert.equal(enqueueCalls, 1);
+    assert.equal(enqueueCalls, 2);
   } finally { await app.close(); restore(); }
 });
 
-test("worker reuses stored metadata and rejects old long/unknown jobs before media work", async () => {
+test("worker reuses unknown metadata and rejects old long jobs before media work", async () => {
   let calls = 0;
   mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+    if (String(url).startsWith("https://cdn.example.com/")) return new Response(null, { status: 500 });
     calls++;
     assert.match(String(url), /social\/autolink/);
     return Response.json(video(91));
@@ -118,11 +122,36 @@ test("worker reuses stored metadata and rejects old long/unknown jobs before med
     stored = video(91);
     await assert.rejects(processImport("stored-long"), { code: "VIDEO_TOO_LONG" });
     stored = video(undefined);
-    await assert.rejects(processImport("stored-unknown"), { code: "VIDEO_DURATION_UNKNOWN" });
+    assert.equal((await getVerifiedImportMetadata("https://example.com", stored)).durationSeconds, undefined);
+    await assert.rejects(processImport("stored-unknown"), { code: "VIDEO_DOWNLOAD_FAILED" });
     assert.equal(calls, 0);
     stored = null;
     await assert.rejects(processImport("legacy"), { code: "VIDEO_TOO_LONG" });
     assert.equal(calls, 1);
+  } finally { restore(); }
+});
+
+test("expired media refresh with unknown duration continues to another download", async () => {
+  let downloads = 0;
+  mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+    if (String(url).startsWith("https://cdn.example.com/")) {
+      downloads++;
+      return new Response(null, { status: downloads === 1 ? 403 : 500 });
+    }
+    return Response.json(video(undefined));
+  });
+  const durations: unknown[] = [];
+  stub(prisma.importJob, "update", async ({ data }: { data: Record<string, unknown> }) => {
+    if ("videoDurationSeconds" in data) durations.push(data.videoDurationSeconds);
+    return {};
+  });
+  stub(prisma.importJob, "findUniqueOrThrow", async () => ({
+    sourceUrl: "https://www.instagram.com/reel/example/", rawDownloader: video(90)
+  }));
+  try {
+    await assert.rejects(processImport("expired-unknown-duration"), { code: "VIDEO_DOWNLOAD_FAILED" });
+    assert.equal(downloads, 2);
+    assert.deepEqual(durations, [90, 90]);
   } finally { restore(); }
 });
 

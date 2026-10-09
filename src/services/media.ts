@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import sharp from "sharp";
 import { config } from "../config.js";
 import { AppError } from "../utils/errors.js";
-import { assertVideoDuration } from "./video-duration.js";
+import { assertVideoDuration, parseDurationSeconds } from "./video-duration.js";
 
 export type SampledFrame = { path: string; seconds: number };
 
@@ -86,8 +86,10 @@ export async function downloadVideoToFile(videoUrl: string, outputPath: string, 
   return { bytes: file.size, contentType: providedType?.startsWith("video/") ? providedType : "video/mp4" };
 }
 
-export async function getVideoDurationSeconds(videoPath: string) {
-  const result = await runCommand("ffprobe", [
+export async function getVideoDurationSeconds(videoPath: string, probe = runCommand): Promise<number | undefined> {
+  let result: CommandResult;
+  try {
+    result = await probe("ffprobe", [
     "-v",
     "error",
     "-show_entries",
@@ -95,9 +97,12 @@ export async function getVideoDurationSeconds(videoPath: string) {
     "-of",
     "default=noprint_wrappers=1:nokey=1",
     videoPath
-  ]);
+    ]);
+  } catch {
+    return undefined;
+  }
 
-  const duration = Number.parseFloat(result.stdout.trim());
+  const duration = parseDurationSeconds(result.stdout.trim());
   assertVideoDuration(duration);
 
   return duration;
