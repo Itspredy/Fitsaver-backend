@@ -14,7 +14,7 @@ export async function registerProfileRoutes(app: FastifyInstance) {
     const jobIds = await prisma.$transaction(async tx => {
       await lockInstallation(tx, deviceHash);
       if (await tx.deletedInstallation.findUnique({ where: { deviceHash } })) return [];
-      const user = await tx.user.findUnique({ where: { deviceId }, select: { id: true } });
+      const user = await tx.user.findUnique({ where: { deviceHash }, select: { id: true } });
       const jobs = user ? await tx.importJob.findMany({ where: { userId: user.id }, select: { id: true } }) : [];
       await tx.deletedInstallation.create({ data: { deviceHash } });
       if (user) await tx.user.delete({ where: { id: user.id } });
