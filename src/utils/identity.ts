@@ -6,7 +6,7 @@ import { AppError } from "./errors.js";
 
 export function installationIdFromRequest(request: FastifyRequest) {
   const deviceId = request.headers["x-device-id"];
-  if (typeof deviceId !== "string" || deviceId.length < 16 || deviceId.length > 200) {
+  if (typeof deviceId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(deviceId)) {
     throw new AppError("Reopen the app to restore your device identity.", 401, "DEVICE_REQUIRED");
   }
   return deviceId;
@@ -30,7 +30,7 @@ export async function resolveUser(request: FastifyRequest) {
     if (await tx.deletedInstallation.findUnique({ where: { deviceHash } })) {
       throw new AppError("This installation's data was deleted. Reopen the app to start fresh.", 410, "INSTALLATION_DELETED");
     }
-    return tx.user.upsert({ where: { deviceId }, update: {}, create: { deviceId } });
+    return tx.user.upsert({ where: { deviceHash }, update: {}, create: { deviceHash } });
   });
 }
 

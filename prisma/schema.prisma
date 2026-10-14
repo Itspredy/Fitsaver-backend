@@ -42,7 +42,7 @@ enum LinkSupportStatus {
 
 model User {
   id           String        @id @default(uuid())
-  deviceId     String?       @unique
+  deviceHash   String?       @unique
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   importJobs   ImportJob[]
