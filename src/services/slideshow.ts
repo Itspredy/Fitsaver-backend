@@ -84,11 +84,21 @@ export async function fetchApifySlideshow(sourceUrl: string): Promise<DownloadRe
 
 export async function downloadSlideToFile(url: string, outputPath: string, signal?: AbortSignal) {
   assertImageUrl(url);
-  let response: Response;
-  try { response = await fetch(url, { redirect: "error", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000) }); }
+  let response: Response | undefined;
+  let currentUrl = url;
+  try {
+    for (let redirectCount = 0; redirectCount <= 3; redirectCount += 1) {
+      response = await fetch(currentUrl, { redirect: "manual", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000) });
+      if (![301, 302, 303, 307, 308].includes(response.status)) break;
+      const location = response.headers.get("location");
+      if (!location || redirectCount === 3) throw new Error("Too many image redirects");
+      currentUrl = new URL(location, currentUrl).toString();
+      assertImageUrl(currentUrl);
+    }
+  }
   catch { throw new AppError("A slide could not be downloaded.", 502, "SLIDE_DOWNLOAD_FAILED"); }
-  if (!response.ok || !response.body) {
-    throw new AppError("A slide link expired.", 502, [401, 403, 404, 410].includes(response.status) ? "SLIDE_URL_EXPIRED" : "SLIDE_DOWNLOAD_FAILED");
+  if (!response?.ok || !response.body) {
+    throw new AppError("A slide link expired.", 502, [401, 403, 404, 410].includes(response?.status ?? 0) ? "SLIDE_URL_EXPIRED" : "SLIDE_DOWNLOAD_FAILED");
   }
   const known = Number(response.headers.get("content-length") ?? 0);
   if (known > config.MAX_SLIDE_BYTES) throw new AppError("A slide is too large.", 413, "SLIDESHOW_TOO_LARGE");
