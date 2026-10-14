@@ -18,7 +18,7 @@ function stub<T extends object, K extends keyof T>(target: T, key: K, implementa
 }
 function restore() { while (restores.length) restores.pop()!(); mock.restoreAll(); }
 const request = (sourceUrl = "https://www.instagram.com/reel/example/") => ({
-  method: "POST" as const, url: "/imports", headers: { "x-device-id": "test-device-identity-123" },
+  method: "POST" as const, url: "/imports", headers: { "x-device-id": "bd67bb7b-b7ec-428d-b93b-447c6fc585da" },
   payload: { sourceUrl, clientRequestId: "bd67bb7b-b7ec-428d-b93b-447c6fc585da" }
 });
 
