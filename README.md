@@ -95,6 +95,8 @@ Set shared variables for both API and worker:
 DATABASE_URL=${{Postgres.DATABASE_URL}}
 REDIS_URL=${{Redis.REDIS_URL}}
 RAPIDAPI_KEY=...
+APIFY_TOKEN=...
+APIFY_SLIDESHOW_ACTOR=RcVgGhXSPD44RCkEb
 GROQ_API_KEY=...
 GEMINI_API_KEY=...
 GEMINI_MODEL=gemini-3.7-flash
@@ -102,7 +104,9 @@ GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite
 NODE_ENV=production
 ```
 
-`MAX_MEDIA_TRANSFER_BYTES` can override the 512 MiB operational transfer guard. No bucket, volume, or object store is needed for V1; Railway's ephemeral filesystem is used only during import processing and a routine owner's video delivery request. The frontend must still save the delivered file on the phone before claiming offline playback.
+`APIFY_TOKEN` is required for TikTok `/photo/` slideshow imports and short links that RapidAPI cannot identify as videos. `APIFY_SLIDESHOW_ACTOR` is fixed to the selected `coder2077/tiktok-downloader` actor. Keep the token in private Railway variables for API and worker. `MAX_SLIDE_BYTES` defaults to 15 MiB per image and `MAX_SLIDESHOW_BYTES` to 100 MiB total. The actor returns an ordered `items` array without an independent total-photo field; the importer rejects empty, oversized, invalid, or duplicate entries, but cannot detect a missing final slide from metadata alone.
+
+`MAX_MEDIA_TRANSFER_BYTES` can override the 512 MiB video transfer guard. No bucket, volume, or object store is used; Railway's ephemeral filesystem holds media only during processing or delivery. The frontend saves the complete slideshow or video on the phone before claiming offline access. A later re-download requires the public post and provider to remain available.
 
 ## Current guardrails
 

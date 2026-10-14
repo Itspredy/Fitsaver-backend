@@ -1,0 +1,5 @@
+ALTER TABLE "ImportJob" ADD COLUMN "mediaKind" TEXT NOT NULL DEFAULT 'video';
+ALTER TABLE "ImportJob" ADD COLUMN "slideCount" INTEGER;
+ALTER TABLE "Routine" ADD COLUMN "mediaKind" TEXT NOT NULL DEFAULT 'video';
+ALTER TABLE "Routine" ADD COLUMN "slideCount" INTEGER;
+ALTER TABLE "Exercise" ADD COLUMN "slideIndex" INTEGER;

@@ -10,6 +10,7 @@ export const exerciseSchema = z.object({
   notes: z.string().optional(),
   sourceTimestamp: z.string().optional(),
   markerSeconds: z.number().finite().nonnegative().nullable().optional(),
+  slideIndex: z.number().int().positive().nullable().optional(),
   confidence: z.number().min(0).max(1).optional()
 });
 

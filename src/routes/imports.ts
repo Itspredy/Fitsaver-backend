@@ -37,8 +37,26 @@ export async function registerImportRoutes(app: FastifyInstance, dependencies: I
     if (existing) return reply.code(202).send({ importId: existing.id, status: existing.status });
     const link = await identifyLink(input.sourceUrl);
     await assertImportUsageAvailable(prisma, user.id, importUsageKeys(new Date()), { daily: config.DAILY_IMPORT_LIMIT, monthly: config.MONTHLY_IMPORT_LIMIT });
-    const metadata = await fetchMetadata(link.normalizedUrl);
-    assertVideoDuration(metadata.durationSeconds);
+    const photoUrl = support.platform === "tiktok" && /\/photo\/\d+/.test(new URL(link.normalizedUrl).pathname);
+    let candidatePhoto = photoUrl;
+    let metadata: Awaited<ReturnType<typeof fetchSocialDownload>> | undefined;
+    if (!photoUrl) {
+      try { metadata = await fetchMetadata(link.normalizedUrl); }
+      catch (error) {
+        const shortTikTok = ["vm.tiktok.com", "vt.tiktok.com"].includes(new URL(link.normalizedUrl).hostname);
+        if (!(support.platform === "tiktok" && error instanceof AppError && (error.code === "PHOTO_PROVIDER_REQUIRED" || shortTikTok && error.code === "DOWNLOADER_NOT_READY"))) throw error;
+        candidatePhoto = true;
+      }
+    }
+    // RapidAPI may identify a photo post, but the selected Apify actor supplies its slides.
+    if (metadata?.mediaKind === "slideshow") {
+      candidatePhoto = true;
+      metadata = undefined;
+    }
+    if (metadata?.mediaKind === "video") assertVideoDuration(metadata.durationSeconds);
+    if (candidatePhoto && !config.APIFY_TOKEN) {
+      throw new AppError("Slideshow provider configuration is missing.", 503, "MISSING_APIFY_TOKEN");
+    }
     const usageKeys = importUsageKeys(new Date());
     let job;
     try {
@@ -49,9 +67,12 @@ export async function registerImportRoutes(app: FastifyInstance, dependencies: I
         });
         const created = await tx.importJob.create({ data: {
           ...input, sourceUrl: link.normalizedUrl, userId: user.id, status: "QUEUED", stage: "CREATED",
-          videoDurationSeconds: metadata.durationSeconds ?? null, rawDownloader: metadata.raw as Prisma.InputJsonValue,
-          sourcePlatform: metadata.sourcePlatform, sourceTitle: metadata.title, sourceCaption: metadata.caption,
-          sourceAuthor: metadata.author, sourceThumbUrl: metadata.thumbnailUrl
+          mediaKind: metadata?.mediaKind ?? (candidatePhoto ? "slideshow" : "video"),
+          slideCount: null,
+          videoDurationSeconds: metadata?.mediaKind === "video" ? metadata.durationSeconds ?? null : null,
+          rawDownloader: metadata?.raw as Prisma.InputJsonValue | undefined,
+          sourcePlatform: metadata?.sourcePlatform ?? support.platform, sourceTitle: metadata?.title, sourceCaption: metadata?.caption,
+          sourceAuthor: metadata?.author, sourceThumbUrl: metadata?.thumbnailUrl
         } });
         return created;
       }, { isolationLevel: "Serializable" });
@@ -87,6 +108,7 @@ export async function registerImportRoutes(app: FastifyInstance, dependencies: I
       id: job.id, sourceUrl: job.sourceUrl, sourcePlatform: job.sourcePlatform, sourceTitle: job.sourceTitle,
       sourceThumbUrl: job.sourceThumbUrl, sourceAuthor: job.sourceAuthor, status: job.status, stage: job.stage,
       videoDurationSeconds: job.videoDurationSeconds,
+      mediaKind: job.mediaKind, slideCount: job.slideCount,
       confidence: job.confidence, errorCode: job.errorCode, errorMessage: job.errorMessage,
       draft: job.draft ? { routineJson: job.draft.routineJson } : null,
       routine: job.routine ? routineDto(job.routine) : null
@@ -104,10 +126,17 @@ export async function registerImportRoutes(app: FastifyInstance, dependencies: I
         if (job.status !== "NEEDS_REVIEW") throw new AppError("This import is no longer ready to save.", 409, "DRAFT_UNAVAILABLE");
         const exercises = retainSuggestedMarkers(input.exercises, draftExercises(job.draft.routineJson));
         exercises.forEach(exercise => assertMarkerWithinVideo(exercise.markerSeconds, job.videoDurationSeconds));
+        if (job.mediaKind === "slideshow") exercises.forEach(exercise => {
+          if (exercise.markerSeconds != null || (exercise.slideIndex != null && (exercise.slideIndex < 1 || exercise.slideIndex > (job.slideCount ?? 0)))) {
+            throw new AppError("Exercise slide must be within this slideshow.", 422, "INVALID_SLIDE_INDEX");
+          }
+        });
+        else if (exercises.some(exercise => exercise.slideIndex != null)) throw new AppError("Video exercises cannot link to slides.", 422, "INVALID_SLIDE_INDEX");
         const routine = await tx.routine.create({ data: {
           userId: user.id, importJobId: id, sourceUrl: job.sourceUrl, title: input.title,
           estimatedDurationMinutes: input.estimatedDurationMinutes,
           videoDurationSeconds: job.videoDurationSeconds,
+          mediaKind: job.mediaKind, slideCount: job.slideCount,
           exercises: { create: exercises.map((exercise, sortOrder) => ({ ...exercise, sortOrder })) }
         }, include: routineInclude });
         await tx.importJob.update({ where: { id }, data: { status: "COMPLETED", stage: "DONE", completedAt: new Date() } });
