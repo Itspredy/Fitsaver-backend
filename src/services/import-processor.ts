@@ -1,13 +1,15 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { Prisma } from "@prisma/client";
+import sharp from "sharp";
+import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { logger } from "../logger.js";
 import { routineDraftSchema, type RoutineDraft } from "../schemas/routine.js";
 import { AppError, toAppFailure } from "../utils/errors.js";
 import { cleanupTempDir, createJobTempDir } from "../utils/temp.js";
 import { tryBuildDraftFromText } from "./draft-builder.js";
-import { analyzeFramesWithGemini, analyzeTextWithGemini, suggestExerciseMarkers } from "./gemini.js";
+import { analyzeFramesWithGemini, analyzeSlidesWithGemini, analyzeTextWithGemini, suggestExerciseMarkers } from "./gemini.js";
 import { transcribeAudio } from "./groq.js";
 import {
   downloadVideoToFile,
@@ -18,6 +20,39 @@ import {
 import { fetchSocialDownload } from "./rapidapi.js";
 import { getVerifiedImportMetadata } from "./import-metadata.js";
 import { assertVideoDuration } from "./video-duration.js";
+import { downloadSlideToFile, fetchApifySlideshow, slideshowPostId } from "./slideshow.js";
+import type { DownloadResult } from "./rapidapi-normalizer.js";
+
+async function processSlideshow(importJobId: string, sourceUrl: string, initial: Extract<DownloadResult, { mediaKind: "slideshow" }>, tempDir: string) {
+  let media = initial;
+  const slides: Array<{ path: string; index: number }> = [];
+  let totalBytes = 0;
+  for (let index = 1; index <= media.slideCount; index += 1) {
+    const original = join(tempDir, `slide-${index}.original`);
+    let result;
+    try { result = await downloadSlideToFile(media.imageUrls[index - 1], original); }
+    catch (error) {
+      if (!(error instanceof AppError) || error.code !== "SLIDE_URL_EXPIRED") throw error;
+      const refreshed = await fetchApifySlideshow(sourceUrl);
+      if (refreshed.mediaKind !== "slideshow" || refreshed.slideCount !== media.slideCount || (
+        slideshowPostId(media.raw) && slideshowPostId(refreshed.raw) !== slideshowPostId(media.raw)
+      )) {
+        throw new AppError("The source slideshow changed during import.", 409, "SLIDESHOW_CHANGED");
+      }
+      media = refreshed;
+      await prisma.importJob.update({ where: { id: importJobId }, data: { rawDownloader: media.raw as Prisma.InputJsonValue } });
+      result = await downloadSlideToFile(media.imageUrls[index - 1], original);
+    }
+    totalBytes += result.bytes;
+    if (totalBytes > config.MAX_SLIDESHOW_BYTES) throw new AppError("This slideshow is too large to import.", 413, "SLIDESHOW_TOO_LARGE");
+    const compressed = join(tempDir, `slide-${index}.jpg`);
+    await sharp(original).rotate().resize({ width: 1024, withoutEnlargement: true }).jpeg({ quality: 82 }).toFile(compressed);
+    slides.push({ path: compressed, index });
+  }
+  await prisma.importJob.update({ where: { id: importJobId }, data: { stage: "FRAME_ANALYSIS", slideCount: media.slideCount } });
+  const draft = await analyzeSlidesWithGemini({ title: media.title, caption: media.caption, slides });
+  await saveDraft(importJobId, draft, { source: "gemini_slides", slideCount: media.slideCount });
+}
 
 async function saveDraft(importJobId: string, draft: RoutineDraft, rawAiJson: unknown) {
   await prisma.routineDraft.upsert({
@@ -62,7 +97,7 @@ export async function processImport(importJobId: string) {
 
     const importJob = await prisma.importJob.findUniqueOrThrow({ where: { id: importJobId } });
     failedStep = "video length check";
-    let download = await getVerifiedImportMetadata(importJob.sourceUrl, importJob.rawDownloader);
+    let download = await getVerifiedImportMetadata(importJob.sourceUrl, importJob.rawDownloader, importJob.mediaKind);
 
     await prisma.importJob.update({
       where: { id: importJobId },
@@ -74,9 +109,18 @@ export async function processImport(importJobId: string) {
         sourceThumbUrl: download.thumbnailUrl,
         rawDownloader: download.raw as Prisma.InputJsonValue,
         videoDurationSeconds: download.durationSeconds ?? null,
+        mediaKind: download.mediaKind,
+        slideCount: download.mediaKind === "slideshow" ? download.slideCount : null,
         stage: "CAPTION_CHECK"
       }
     });
+
+    if (download.mediaKind === "slideshow") {
+      tempDir = await createJobTempDir(importJobId);
+      failedStep = "slideshow download and analysis";
+      await processSlideshow(importJobId, importJob.sourceUrl, download, tempDir);
+      return;
+    }
 
     await prisma.importJob.update({
       where: { id: importJobId },
@@ -101,6 +145,7 @@ export async function processImport(importJobId: string) {
       if (!(error instanceof AppError) || error.code !== "VIDEO_URL_EXPIRED") throw error;
       const refreshed = await fetchSocialDownload(importJob.sourceUrl);
       download = { ...refreshed, durationSeconds: refreshed.durationSeconds ?? download.durationSeconds };
+      if (download.mediaKind !== "video") throw new AppError("The source media changed.", 409, "VIDEO_CHANGED");
       assertVideoDuration(download.durationSeconds);
       await prisma.importJob.update({ where: { id: importJobId }, data: {
         rawDownloader: download.raw as Prisma.InputJsonValue, videoDurationSeconds: download.durationSeconds ?? null

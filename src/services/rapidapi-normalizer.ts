@@ -6,8 +6,9 @@ const rapidMediaSchema = z.object({
   url: z.string().url(),
   type: z.string().optional(),
   quality: z.string().optional(),
-  extension: z.string().optional()
-});
+  extension: z.string().optional(),
+  index: z.number().int().positive().optional()
+}).passthrough();
 
 const rapidResponseSchema = z
   .object({
@@ -17,20 +18,24 @@ const rapidResponseSchema = z
     title: z.string().optional(),
     thumbnail: z.string().url().optional(),
     duration: z.unknown().optional(),
+    photoCount: z.number().int().positive().optional(),
     medias: z.array(rapidMediaSchema).optional()
   })
   .passthrough();
 
-export type DownloadResult = {
+type DownloadBase = {
   sourcePlatform?: string;
   title?: string;
   caption?: string;
   author?: string;
   thumbnailUrl?: string;
   durationSeconds?: number;
-  videoUrl: string;
   raw: unknown;
 };
+export type DownloadResult = DownloadBase & (
+  { mediaKind: "video"; videoUrl: string; imageUrls?: never; slideCount?: never } |
+  { mediaKind: "slideshow"; imageUrls: string[]; slideCount: number; videoUrl?: never }
+);
 
 function containsNotFoundData(value: unknown): boolean {
   if (typeof value === "string") {
@@ -97,20 +102,35 @@ export function normalizeSocialDownload(raw: unknown): DownloadResult {
     })
     .sort((a, b) => getVideoQualityRank(a.quality) - getVideoQualityRank(b.quality))[0];
 
-  if (!video) {
-    throw new AppError("We could not find a playable video for this link.", 422, "VIDEO_URL_MISSING");
-  }
-
   const parsedDuration = parseDurationSeconds(parsed.duration);
 
-  return {
+  const common = {
     sourcePlatform: parsed.source,
     title: parsed.title,
     caption: parsed.title,
     author: getAuthorName(parsed.author),
     thumbnailUrl: parsed.thumbnail,
     durationSeconds: parsedDuration,
-    videoUrl: video.url,
     raw
+  };
+  if (!video) {
+    const images = parsed.medias?.filter(media => {
+      const type = media.type?.toLowerCase() ?? "";
+      const extension = media.extension?.toLowerCase() ?? "";
+      return type.includes("image") || ["jpg", "jpeg", "png", "webp"].includes(extension);
+    }) ?? [];
+    if (parsed.photoCount && parsed.photoCount <= 35 && images.length === parsed.photoCount && images.every(media => media.index !== undefined)) {
+      const sorted = [...images].sort((a, b) => a.index! - b.index!);
+      if (sorted.every((media, index) => media.index === index + 1)) {
+        return { ...common, mediaKind: "slideshow", imageUrls: sorted.map(media => media.url), slideCount: sorted.length };
+      }
+    }
+    throw new AppError("The photo post needs the slideshow provider.", 422, "PHOTO_PROVIDER_REQUIRED");
+  }
+
+  return {
+    ...common,
+    mediaKind: "video",
+    videoUrl: video.url,
   };
 }

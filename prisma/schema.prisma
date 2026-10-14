@@ -62,6 +62,8 @@ model ImportJob {
   sourceAuthor   String?
   sourceThumbUrl String?
   videoDurationSeconds Float?
+  mediaKind      String        @default("video")
+  slideCount     Int?
   status         ImportStatus  @default(QUEUED)
   stage          ImportStage   @default(CREATED)
   errorCode      String?
@@ -115,6 +117,8 @@ model Routine {
   title                    String
   estimatedDurationMinutes Int?
   videoDurationSeconds     Float?
+  mediaKind                String       @default("video")
+  slideCount               Int?
   createdAt                DateTime     @default(now())
   updatedAt                DateTime     @updatedAt
   user                     User         @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -137,6 +141,7 @@ model Exercise {
   notes           String?
   sourceTimestamp String?
   markerSeconds   Float?
+  slideIndex      Int?
   confidence      Float?
   sortOrder       Int
   createdAt       DateTime @default(now())

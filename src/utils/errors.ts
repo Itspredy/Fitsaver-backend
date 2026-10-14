@@ -41,6 +41,18 @@ const friendlyFailureMessages: Record<string, string> = {
   MEDIA_COMMAND_FAILED: "We could not process this video.",
   MISSING_RAPIDAPI_KEY: "Downloader configuration is missing.",
   MISSING_GEMINI_API_KEY: "Workout analysis configuration is missing."
+  ,MISSING_APIFY_TOKEN: "Slideshow provider configuration is missing."
+  ,SLIDESHOW_UNAVAILABLE: "This public slideshow is unavailable."
+  ,SLIDESHOW_INCOMPLETE: "We could not retrieve every slide. Please try again later."
+  ,SLIDESHOW_TOO_LARGE: "This slideshow is too large to import."
+  ,SLIDESHOW_PROVIDER_FAILED: "The slideshow provider could not read this post. Please try again."
+  ,SLIDESHOW_PROVIDER_TIMEOUT: "The slideshow provider did not respond. Please try again later."
+  ,SLIDESHOW_PROVIDER_AUTH: "Slideshow provider access needs attention from the service owner."
+  ,SLIDE_DOWNLOAD_FAILED: "A slideshow photo could not be downloaded."
+  ,SLIDE_URL_EXPIRED: "A slideshow photo link expired. Please try again."
+  ,SLIDE_INVALID_IMAGE: "The slideshow contains an unreadable image."
+  ,SLIDESHOW_CHANGED: "The source slideshow changed after import."
+  ,NO_WORKOUT_FOUND: "No workout exercises were found in these slides."
 };
 
 export function toAppFailure(error: unknown) {

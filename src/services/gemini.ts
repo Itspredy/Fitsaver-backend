@@ -20,6 +20,7 @@ const exerciseJsonSchema = {
     equipment: { type: "array", items: { type: "string" } },
     muscleGroup: { type: "string" },
     notes: { type: "string" },
+    slideIndex: { type: "integer", minimum: 1 },
     sourceTimestamp: { type: "string" },
     confidence: { type: "number", minimum: 0, maximum: 1 }
   },
@@ -303,6 +304,50 @@ export async function analyzeFramesWithGemini(input: {
     throw new AppError("Workout analysis did not return a usable routine.", 502, "GEMINI_EMPTY");
   }
   return parsed.data;
+}
+
+export async function analyzeSlidesWithGemini(input: {
+  title?: string;
+  caption?: string;
+  slides: Array<{ path: string; index: number }>;
+}): Promise<RoutineDraft> {
+  if (!config.GEMINI_API_KEY) throw new AppError("Workout analysis configuration is missing.", 500, "MISSING_GEMINI_API_KEY");
+  const collected: RoutineDraft["exercises"] = [];
+  let title = input.title?.trim() || "TikTok workout";
+  for (let offset = 0; offset < input.slides.length; offset += 8) {
+    const batch = input.slides.slice(offset, offset + 8);
+    const parts: GeminiInput["parts"] = [{ text: [
+      "Extract gym workout exercises from these TikTok slideshow images in their original order.",
+      "Read visible text on every image. Use the caption as context. Do not invent exercises, sets, reps, rest, or equipment.",
+      "Each exercise must include its one-based slideIndex from the label preceding the image.",
+      "If this batch has no workout exercise, return hasWorkoutContent false and draft null.",
+      `Caption: ${input.caption ?? ""}`
+    ].join("\n") }];
+    for (const slide of batch) {
+      parts.push({ text: `Slide ${slide.index}:` });
+      parts.push({ inlineData: { mimeType: "image/jpeg", data: (await readFile(slide.path)).toString("base64") } });
+    }
+    const parsed = z.object({ hasWorkoutContent: z.boolean(), draft: routineDraftSchema.nullable() }).safeParse(
+      await callGeminiJson({ parts, responseJsonSchema: {
+        type: "object", properties: {
+          hasWorkoutContent: { type: "boolean" },
+          draft: { anyOf: [routineDraftJsonSchema, { type: "null" }] }
+        }, required: ["hasWorkoutContent", "draft"]
+      } })
+    );
+    if (!parsed.success) throw new AppError("Workout analysis did not return a usable routine.", 502, "GEMINI_EMPTY");
+    if (!parsed.data.hasWorkoutContent || !parsed.data.draft) continue;
+    const validIndices = new Set(batch.map(slide => slide.index));
+    for (const exercise of parsed.data.draft.exercises) {
+      if (!exercise.slideIndex || !validIndices.has(exercise.slideIndex)) {
+        throw new AppError("Workout analysis returned an invalid slide reference.", 502, "GEMINI_EMPTY");
+      }
+      collected.push({ ...exercise, markerSeconds: null });
+    }
+    if (title === "TikTok workout" && parsed.data.draft.title) title = parsed.data.draft.title;
+  }
+  if (!collected.length) throw new AppError("No workout exercises were found in these slides.", 422, "NO_WORKOUT_FOUND");
+  return routineDraftSchema.parse({ title, exercises: collected });
 }
 
 async function frameParts(frames: SampledFrame[]) {
