@@ -1,4 +1,5 @@
 import { Worker, UnrecoverableError } from "bullmq";
+import { Prisma } from "@prisma/client";
 import * as Sentry from "@sentry/node";
 import { config } from "./config.js";
 import { prisma } from "./db/prisma.js";
@@ -18,6 +19,10 @@ const worker = new Worker<ImportJobPayload>(
     try {
       await processImport(job.data.importJobId);
     } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025"
+        && !await prisma.importJob.findUnique({ where: { id: job.data.importJobId }, select: { id: true } })) {
+        return; // The owner deleted this import while the worker was processing it.
+      }
       if (error instanceof AppError && ["VIDEO_TOO_LONG", "VIDEO_DURATION_UNKNOWN"].includes(error.code)) {
         throw new UnrecoverableError(error.message);
       }
@@ -52,3 +57,4 @@ async function shutdown(signal: string) {
 
 process.once("SIGINT", () => void shutdown("SIGINT"));
 process.once("SIGTERM", () => void shutdown("SIGTERM"));
+

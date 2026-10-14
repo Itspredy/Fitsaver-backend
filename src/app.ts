@@ -10,6 +10,7 @@ import { registerImportRoutes } from "./routes/imports.js";
 import { registerLinkRoutes } from "./routes/links.js";
 import { registerRoutineRoutes } from "./routes/routines.js";
 import { registerWorkoutLogRoutes } from "./routes/workout-logs.js";
+import { registerProfileRoutes } from "./routes/profile.js";
 
 if (config.SENTRY_DSN) {
   Sentry.init({ dsn: config.SENTRY_DSN, environment: config.NODE_ENV });
@@ -69,6 +70,8 @@ export async function buildApp() {
   await registerImportRoutes(app);
   await registerRoutineRoutes(app);
   await registerWorkoutLogRoutes(app);
+  await registerProfileRoutes(app);
 
   return app;
 }
+

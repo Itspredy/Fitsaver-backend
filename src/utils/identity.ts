@@ -1,12 +1,36 @@
 import type { FastifyRequest } from "fastify";
+import { createHash } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
 import { AppError } from "./errors.js";
 
-// Possession-based anonymous installation identity; never expose this header in DTOs or logs.
-export async function resolveUser(request: FastifyRequest) {
+export function installationIdFromRequest(request: FastifyRequest) {
   const deviceId = request.headers["x-device-id"];
   if (typeof deviceId !== "string" || deviceId.length < 16 || deviceId.length > 200) {
     throw new AppError("Reopen the app to restore your device identity.", 401, "DEVICE_REQUIRED");
   }
-  return prisma.user.upsert({ where: { deviceId }, update: {}, create: { deviceId } });
+  return deviceId;
 }
+
+export function installationHash(deviceId: string) {
+  return createHash("sha256").update(deviceId).digest("hex");
+}
+
+export async function lockInstallation(tx: Prisma.TransactionClient, deviceHash: string) {
+  const lockKey = BigInt.asIntN(64, BigInt(`0x${deviceHash.slice(0, 16)}`));
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(${lockKey})::text`;
+}
+
+// Possession-based anonymous installation identity; never expose this header in DTOs or logs.
+export async function resolveUser(request: FastifyRequest) {
+  const deviceId = installationIdFromRequest(request);
+  const deviceHash = installationHash(deviceId);
+  return prisma.$transaction(async tx => {
+    await lockInstallation(tx, deviceHash);
+    if (await tx.deletedInstallation.findUnique({ where: { deviceHash } })) {
+      throw new AppError("This installation's data was deleted. Reopen the app to start fresh.", 410, "INSTALLATION_DELETED");
+    }
+    return tx.user.upsert({ where: { deviceId }, update: {}, create: { deviceId } });
+  });
+}
+

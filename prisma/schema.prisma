@@ -51,6 +51,13 @@ model User {
   usageLimits  UsageLimit[]
 }
 
+// A one-way hash prevents a deleted anonymous installation from being recreated
+// by a delayed request. It contains no workout content or raw device ID.
+model DeletedInstallation {
+  deviceHash String   @id
+  deletedAt  DateTime @default(now())
+}
+
 model ImportJob {
   id             String        @id @default(uuid())
   userId         String
