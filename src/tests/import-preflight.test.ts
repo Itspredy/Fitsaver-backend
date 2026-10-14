@@ -42,14 +42,16 @@ test("import preflight rejects long videos and queues unknown durations without 
   const raw = video(90);
   const userMock = mock.fn(async () => ({ id: "user" }));
   stub(prisma.user, "upsert", userMock);
-  stub(prisma.linkIdentification, "upsert", async () => ({}));
   stub(prisma.importJob, "findUnique", async () => existing);
   stub(prisma.usageLimit, "findMany", async () => quotaFull ? [{ dateKey: new Date().toISOString().slice(0, 10), importsCount: 10 }] : []);
   stub(prisma, "$transaction", async (callback: (tx: unknown) => Promise<unknown>) => {
-    transactions++;
     return callback({
+      $queryRaw: async () => [],
+      deletedInstallation: { findUnique: async () => null },
+      user: { upsert: userMock },
       usageLimit: { upsert: async () => ({ id: "usage", importsCount: 0 }), update: async () => ({}) },
       importJob: { create: async ({ data }: { data: Record<string, unknown> }) => {
+        transactions++;
         assert.equal(data.videoDurationSeconds, duration ?? null);
         assert.deepEqual(data.rawDownloader, raw);
         return { id: "accepted", status: "QUEUED" };
